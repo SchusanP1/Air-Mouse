@@ -150,9 +150,15 @@
     backdrop: "transparent",
 
     kbdOpen: false,
+    kbdMoving: false,
     kbdFontSize: parseInt(readPref("airmouse_kbdsize", "36"), 10) || 36,
     kbdDirty: false,
     cursorMovedSinceTextAnchor: false,
+    padLastMoveTs: 0,
+    emaYaw: 0,
+    emaPitch: 0,
+    emaPadDx: 0,
+    emaPadDy: 0,
 
     editMode: false,
     layout: loadSavedLayout(),
@@ -201,6 +207,7 @@
     doneEditBtn: document.getElementById("doneEditBtn"),
 
     kbdPanel: document.getElementById("kbdPanel"),
+    kbdMoveBtn: document.getElementById("kbdMoveBtn"),
     kbdInput: document.getElementById("kbdInput"),
     kbdSizes: document.getElementById("kbdSizes"),
     kbdDoneBtn: document.getElementById("kbdDoneBtn"),
@@ -737,22 +744,39 @@
   }
   document.addEventListener("pointerdown", onFirstGestureForFullscreen, { passive: true, once: true });
 
-  // ---------- LIVE SCREEN KEYBOARD (Types directly at exact cursor position!) ----------
+  // ---------- LIVE SCREEN KEYBOARD + MOVE TEXT BEFORE PLACING ----------
+  function setKbdMoving(moving) {
+    state.kbdMoving = !!moving && state.kbdOpen;
+    el.kbdMoveBtn.classList.toggle("active", state.kbdMoving);
+    el.kbdMoveBtn.textContent = state.kbdMoving ? "✥ MOVING..." : "✥ MOVE TEXT";
+    el.btnDrawTrigger.classList.toggle("moving-text", state.kbdMoving);
+    if (state.kbdMoving) {
+      el.kbdInput.blur(); // Hide phone keyboard so the big Draw Pad is clear to drag text!
+    }
+    sendJson({ type: "text_move_mode", moving: state.kbdMoving });
+    updateToolUI();
+  }
+
   function openKeyboardPanel() {
     if (state.editMode) setEditMode(false);
     state.kbdOpen = true;
+    state.kbdMoving = false;
     state.kbdDirty = false;
     state.cursorMovedSinceTextAnchor = false;
     el.kbdPanel.classList.add("open");
     el.keyboardBtn.classList.add("active");
+    el.kbdMoveBtn.classList.remove("active");
+    el.kbdMoveBtn.textContent = "✥ MOVE TEXT";
+    el.btnDrawTrigger.classList.remove("moving-text");
     el.kbdInput.value = "";
     sendJson({ type: "text_begin", color: state.penColor, fontSize: state.kbdFontSize });
     setTimeout(() => el.kbdInput.focus(), 40);
-    showToast("TYPE TO WRITE AT CURSOR");
+    showToast("TYPE TEXT · TAP ✥ MOVE TO POSITION");
   }
 
   function closeKeyboardPanel(commit = true) {
     if (!state.kbdOpen) return;
+    if (state.kbdMoving) setKbdMoving(false);
     state.kbdOpen = false;
     el.kbdPanel.classList.remove("open");
     el.keyboardBtn.classList.remove("active");
@@ -761,7 +785,19 @@
     else sendJson({ type: "text_cancel" });
     el.kbdInput.value = "";
     state.kbdDirty = false;
+    updateToolUI();
   }
+
+  el.kbdMoveBtn.addEventListener("click", () => {
+    haptic(14, true);
+    if (!state.kbdOpen) return;
+    setKbdMoving(!state.kbdMoving);
+    showToast(state.kbdMoving ? "DRAG PAD OR MOVE PHONE TO PLACE TEXT" : "RESUME TYPING");
+  });
+
+  el.kbdInput.addEventListener("focus", () => {
+    if (state.kbdMoving) setKbdMoving(false);
+  });
 
   el.keyboardBtn.addEventListener("click", () => {
     haptic(12);
@@ -1041,7 +1077,11 @@
     el.penColorChip.style.background = state.penColor;
     el.penLabel.textContent = toolNames[state.penTool] || "PEN";
 
-    if (!state.joyDrawOnPress) {
+    if (state.kbdMoving) {
+      el.triggerTitle.textContent = "✥ DRAG TO MOVE TEXT";
+      el.triggerSub.textContent = "Slide pad or tilt phone, then tap PLACE ✓";
+      el.triggerToolPill.textContent = "MOVE TEXT";
+    } else if (!state.joyDrawOnPress) {
       el.triggerTitle.textContent = state.joyActive ? "MOVING FAST" : "FAST CURSOR PAD";
       el.triggerSub.textContent = "Instant 1:1 swipe to move cursor (or type with ⌨)";
       el.triggerToolPill.textContent = `${toolNames[state.penTool] || "PEN"} · HOVER`;
@@ -1204,16 +1244,33 @@
       return;
     }
 
-    const deadzone = 0.85;
-    const speedMag = Math.hypot(yawRate, pitchRate);
-    if (speedMag < deadzone) return;
+    // Suppress gyro micro-shake while user is actively sliding their finger on the Draw Pad!
+    // (Eliminates hand-rocking jitter when drawing smooth strokes on the glass!)
+    if (state.joyActive && (now - state.padLastMoveTs) < 220) {
+      state.emaYaw *= 0.5;
+      state.emaPitch *= 0.5;
+      return;
+    }
 
-    const normSpeed = Math.max(0, speedMag - deadzone);
+    const deadzone = 1.15;
+    const rawMag = Math.hypot(yawRate, pitchRate);
+    if (rawMag < deadzone) {
+      state.emaYaw *= 0.45;
+      state.emaPitch *= 0.45;
+      return;
+    }
+
+    // Adaptive EMA low-pass filter: steady & silky when drawing slowly, zero-lag on fast flicks
+    const normSpeed = Math.max(0, rawMag - deadzone);
+    const alpha = Math.min(0.72, 0.28 + normSpeed / 120.0);
+    state.emaYaw += (yawRate - state.emaYaw) * alpha;
+    state.emaPitch += (pitchRate - state.emaPitch) * alpha;
+
     const accel = 1.0 + Math.min(2.1, normSpeed / 58.0);
-    const baseGain = 34.0 * state.sensitivity * accel;
+    const baseGain = 36.0 * state.sensitivity * accel;
 
-    state.pendingDx += (state.invertX ? 1 : -1) * yawRate * dt * baseGain;
-    state.pendingDy += (state.invertY ? 1 : -1) * pitchRate * dt * baseGain;
+    state.pendingDx += (state.invertX ? 1 : -1) * state.emaYaw * dt * baseGain;
+    state.pendingDy += (state.invertY ? 1 : -1) * state.emaPitch * dt * baseGain;
     if (sendBinaryMove(state.pendingDx, state.pendingDy)) {
       state.pendingDx = 0;
       state.pendingDy = 0;
@@ -1279,7 +1336,8 @@
     triggerPointerId = e.pointerId;
     try { el.btnDrawTrigger.setPointerCapture(e.pointerId); } catch (_) {}
 
-    if (state.kbdOpen && el.kbdInput.value.length > 0) {
+    // If keyboard is open in MOVE TEXT mode, do NOT commit or start an ink stroke — drag the text instead!
+    if (state.kbdOpen && !state.kbdMoving && el.kbdInput.value.length > 0) {
       sendJson({ type: "text_commit" });
       el.kbdInput.value = "";
       state.kbdDirty = false;
@@ -1294,6 +1352,8 @@
 
     padLastX = e.clientX;
     padLastY = e.clientY;
+    state.emaPadDx = 0;
+    state.emaPadDy = 0;
     state.joyActive = true;
 
     const visX = Math.max(-arenaHalfW, Math.min(arenaHalfW, e.clientX - arenaCenterX));
@@ -1302,15 +1362,21 @@
     state.joyNy = visY / arenaHalfH;
     setKnobOffset(visX, visY, false);
 
-    if (state.joyDrawOnPress) beginPenPress();
-    else { haptic(10); updateToolUI(); }
+    if (state.kbdMoving) {
+      haptic(10);
+      updateToolUI();
+    } else if (state.joyDrawOnPress) {
+      beginPenPress();
+    } else {
+      haptic(10);
+      updateToolUI();
+    }
   });
 
   el.btnDrawTrigger.addEventListener("pointermove", (e) => {
     if (e.pointerId !== triggerPointerId || !state.joyActive) return;
     e.preventDefault();
 
-    // Process all high-frequency touch samples directly (instant 1:1 fast whiteboard motion!)
     const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [e];
     let totalDx = 0;
     let totalDy = 0;
@@ -1327,10 +1393,10 @@
       lastClientY = ev.clientY;
 
       const stepDist = Math.hypot(rx, ry);
-      if (stepDist < 0.2) continue;
-      // Fast responsive curve: crisp 3.8x for fine strokes, boosts up to 7.0x on quick hand swipes!
-      const boost = 1.0 + Math.min(0.85, stepDist / 16.0);
-      const gain = 3.8 * state.sensitivity * boost;
+      if (stepDist < 0.25) continue;
+      // Bigger, faster movement (4.4x–7.8x) with smooth low-pass damping so lines stay silky!
+      const boost = 1.0 + Math.min(0.85, stepDist / 15.0);
+      const gain = 4.4 * state.sensitivity * boost;
       totalDx += rx * gain;
       totalDy += ry * gain;
     }
@@ -1342,8 +1408,12 @@
     setKnobOffset(visX, visY, false);
 
     if (Math.abs(totalDx) >= 0.1 || Math.abs(totalDy) >= 0.1) {
-      state.pendingDx += totalDx;
-      state.pendingDy += totalDy;
+      state.padLastMoveTs = performance.now();
+      // Smooth touch deltas lightly so fast hand strokes look clean & unjagged
+      state.emaPadDx = state.emaPadDx * 0.35 + totalDx * 0.65;
+      state.emaPadDy = state.emaPadDy * 0.35 + totalDy * 0.65;
+      state.pendingDx += state.emaPadDx;
+      state.pendingDy += state.emaPadDy;
       if (sendBinaryMove(state.pendingDx, state.pendingDy)) {
         state.pendingDx = 0;
         state.pendingDy = 0;
@@ -1357,12 +1427,14 @@
     state.joyActive = false;
     state.joyNx = 0;
     state.joyNy = 0;
+    state.emaPadDx = 0;
+    state.emaPadDy = 0;
     setKnobOffset(0, 0, true);
     if (state.triggerPressed) endPenPress();
     else updateToolUI();
 
-    // If keyboard panel is open, automatically re-anchor blinking caret where joystick left the cursor!
-    if (state.kbdOpen) {
+    // Only re-anchor fresh text if NOT actively moving existing text!
+    if (state.kbdOpen && !state.kbdMoving) {
       state.cursorMovedSinceTextAnchor = false;
       sendJson({ type: "text_begin", color: state.penColor, fontSize: state.kbdFontSize });
     }

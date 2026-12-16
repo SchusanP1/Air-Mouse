@@ -224,16 +224,16 @@ button, .app-shell, .viewport-bg {
 .app-shell.one-hand .pill-btn { height: 24px; padding: 0 6px; font-size: 8px; letter-spacing: 0.4px; }
 .app-shell.one-hand .tool-pill-btn { height: 25px; font-size: 8.5px; }
 .app-shell.one-hand .sections-container { gap: 6px; min-width: 0; }
-.app-shell.one-hand .grid-controls { height: 132px; gap: 6px; }
-.app-shell.one-hand .tile-btn { padding: 7px 8px; border-radius: 13px; min-width: 0; min-height: 0; }
-.app-shell.one-hand .tile-icon { width: 16px; height: 16px; }
-.app-shell.one-hand .tile-label { font-size: 10px; letter-spacing: 0.7px; }
+.app-shell.one-hand .grid-controls { height: 118px; gap: 5px; }
+.app-shell.one-hand .tile-btn { padding: 6px 7px; border-radius: 12px; min-width: 0; min-height: 0; }
+.app-shell.one-hand .tile-icon { width: 15px; height: 15px; }
+.app-shell.one-hand .tile-label { font-size: 9.5px; letter-spacing: 0.6px; }
 .app-shell.one-hand .tile-badge,
 .app-shell.one-hand .tile-more { font-size: 7px; padding: 1px 4px; }
 .app-shell.one-hand .tile-sub { display: none; }
-.app-shell.one-hand .trigger-stage { flex: 0 0 132px; min-height: 132px; }
-.app-shell.one-hand .draw-trigger-btn { border-radius: 16px; gap: 4px; padding: 6px 8px; }
-.app-shell.one-hand .joy-arena { width: 100%; flex: 1 1 auto; min-height: 64px; border-radius: 12px; }
+.app-shell.one-hand .trigger-stage { flex: 0 0 168px; min-height: 168px; }
+.app-shell.one-hand .draw-trigger-btn { border-radius: 16px; gap: 4px; padding: 6px 7px; }
+.app-shell.one-hand .joy-arena { width: 100%; flex: 1 1 auto; min-height: 104px; border-radius: 12px; }
 .app-shell.one-hand .joy-knob { width: 34px; height: 34px; }
 .app-shell.one-hand .trigger-dot { width: 12px; height: 12px; }
 .app-shell.one-hand .trigger-title { font-size: 9.5px; letter-spacing: 1px; }
@@ -450,6 +450,26 @@ button, .app-shell, .viewport-bg {
   color: var(--accent);
 }
 
+.kbd-move-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.kbd-move-btn.active {
+  background: #FFD60A;
+  color: #08080A;
+  border-color: #FFD60A;
+  box-shadow: 0 0 14px rgba(255, 214, 10, 0.45);
+}
+
 .kbd-sizes { display: flex; gap: 4px; }
 .kbd-sz {
   width: 24px;
@@ -547,17 +567,17 @@ button, .app-shell, .viewport-bg {
 .grid-section { flex-shrink: 0; }
 .extra-section { flex-shrink: 0; }
 
-/* ---------- TOP 2x2 BUTTON GRID ---------- */
+/* ---------- TOP 2x2 BUTTON GRID (Compact so Draw Pad is Big & Spacious!) ---------- */
 .grid-controls {
   display: grid;
   grid-template-columns: 1fr 1fr;
   grid-template-rows: 1fr 1fr;
-  gap: 9px;
-  height: 214px;
+  gap: 8px;
+  height: 152px;
 }
 
 @media (max-height: 700px) {
-  .grid-controls { height: 184px; gap: 7px; }
+  .grid-controls { height: 134px; gap: 6px; }
 }
 
 .tile-btn {
@@ -567,7 +587,7 @@ button, .app-shell, .viewport-bg {
   justify-content: space-between;
   min-width: 0;
   min-height: 0;
-  padding: 11px 12px;
+  padding: 8px 11px;
   border-radius: var(--radius-tile);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -596,10 +616,10 @@ button, .app-shell, .viewport-bg {
 .tile-label { font-family: var(--font-display); font-size: 12.5px; font-weight: 700; letter-spacing: 1.3px; }
 .tile-sub { font-family: var(--font-display); font-size: 8px; letter-spacing: 0.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* ---------- MAIN PRESS-TO-DRAW 360° ANALOG JOYSTICK ---------- */
+/* ---------- BIG SPACIOUS DIRECT DRAW PAD ---------- */
 .trigger-stage {
   flex: 1 1 auto;
-  min-height: 165px;
+  min-height: 230px;
 }
 
 .draw-trigger-btn {
@@ -612,7 +632,7 @@ button, .app-shell, .viewport-bg {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 11px 13px 13px;
+  padding: 9px 10px 10px;
   border-radius: var(--radius-trigger);
   border: 1.5px solid var(--border);
   background-color: var(--surface);
@@ -634,6 +654,7 @@ button, .app-shell, .viewport-bg {
   box-shadow: 0 0 0 2px var(--accent), 0 0 34px var(--accent-glow), inset 0 0 26px var(--accent-soft);
 }
 .draw-trigger-btn.moving-only { border-color: var(--border-strong); box-shadow: 0 0 0 1.5px var(--border-strong); }
+.draw-trigger-btn.moving-text { border-color: #FFD60A; box-shadow: 0 0 0 2px #FFD60A, 0 0 28px rgba(255, 214, 10, 0.25); }
 
 .joy-header { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 8px; flex-shrink: 0; }
 .joy-mode-pill { font-family: var(--font-display); font-size: 9px; font-weight: 700; letter-spacing: 1px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-elev); color: var(--text); cursor: pointer; z-index: 2; }
@@ -643,7 +664,7 @@ button, .app-shell, .viewport-bg {
   position: relative;
   width: 100%;
   flex: 1 1 auto;
-  min-height: 96px;
+  min-height: 155px;
   border-radius: 18px;
   border: 1px dashed var(--border-strong);
   background: radial-gradient(circle, rgba(255, 255, 255, 0.04) 0%, rgba(0, 0, 0, 0.22) 100%);

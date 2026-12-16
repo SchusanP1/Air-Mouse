@@ -607,6 +607,12 @@ class AirMouseServer(QObject):
             self.stroke_queue.append(("text_update", (txt, color, size)))
             return
 
+        if mtype == "text_move_mode":
+            moving = bool(data.get("moving", False))
+            self.stroke_queue.append(("text_move_mode", moving))
+            self.activity_event.emit("Moving Text (Drag to position)" if moving else "Typing on Screen")
+            return
+
         if mtype == "text_commit":
             self.stroke_queue.append(("text_commit", None))
             self.activity_event.emit("Text Placed on Screen")

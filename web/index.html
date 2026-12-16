@@ -100,10 +100,10 @@
         </div>
       </div>
 
-      <!-- Live Screen Keyboard Panel (Types directly at current cursor position!) -->
+      <!-- Live Screen Keyboard Panel (Types directly at cursor + Move Text before placing!) -->
       <div class="kbd-panel" id="kbdPanel">
         <div class="kbd-top">
-          <span class="kbd-tag">● LIVE TEXT AT CURSOR</span>
+          <button class="kbd-move-btn" id="kbdMoveBtn" type="button" title="Drag pad or move phone to reposition text">✥ MOVE TEXT</button>
           <div class="kbd-sizes" id="kbdSizes">
             <button class="kbd-sz" data-size="24" type="button">S</button>
             <button class="kbd-sz active" data-size="36" type="button">M</button>
@@ -113,7 +113,7 @@
           <button class="kbd-close" id="kbdDoneBtn" type="button">PLACE ✓</button>
         </div>
         <div class="kbd-input-row">
-          <textarea class="kbd-input" id="kbdInput" rows="1" placeholder="Type here — appears live at cursor..." autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+          <textarea class="kbd-input" id="kbdInput" rows="1" placeholder="Type here — tap ✥ MOVE TEXT to drag anywhere..." autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
           <button class="kbd-undo-btn" id="kbdUndoBtn" type="button" title="Undo text">UNDO</button>
         </div>
       </div>

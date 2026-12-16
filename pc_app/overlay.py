@@ -261,7 +261,14 @@ class ScreenOverlayWindow(QWidget):
         painter.drawPath(path)
 
     @staticmethod
-    def _draw_text_item(painter: QPainter, item: TextItem, ox: float, oy: float, show_caret: bool = False) -> None:
+    def _draw_text_item(
+        painter: QPainter,
+        item: TextItem,
+        ox: float,
+        oy: float,
+        show_caret: bool = False,
+        moving_box: bool = False,
+    ) -> None:
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         font = QFont("Segoe UI", max(14, int(item.font_size)), QFont.Weight.Bold)
         painter.setFont(font)
@@ -271,6 +278,25 @@ class ScreenOverlayWindow(QWidget):
         lines = item.text.split("\n")
         lx = item.x - ox
         ly = item.y - oy
+
+        # Subtle floating guide + MOVE badge directly above the text while moving it
+        if moving_box:
+            max_w = max((fm.horizontalAdvance(ln) for ln in lines), default=80.0)
+            box_w = max(90.0, max_w + 20.0)
+            box_h = max(fm.height() + 12.0, len(lines) * line_h + 10.0)
+            top_y = ly - fm.ascent() * 0.65 - 6.0
+            painter.setPen(QPen(QColor(255, 214, 10, 220), 1.8, Qt.PenStyle.DashLine))
+            painter.setBrush(QColor(15, 15, 20, 75))
+            painter.drawRoundedRect(int(lx - 10), int(top_y), int(box_w), int(box_h), 10, 10)
+
+            badge_font = QFont("Consolas", 9, QFont.Weight.Bold)
+            painter.setFont(badge_font)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 214, 10, 235))
+            painter.drawRoundedRect(int(lx - 10), int(top_y - 22), 92, 18, 6, 6)
+            painter.setPen(QColor(10, 10, 14))
+            painter.drawText(QPointF(lx - 4, top_y - 9), "✥ MOVE TEXT")
+            painter.setFont(font)
 
         col = QColor(item.color)
         is_dark_ink = (col.red() * 0.299 + col.green() * 0.587 + col.blue() * 0.114) < 60
@@ -284,7 +310,7 @@ class ScreenOverlayWindow(QWidget):
             painter.setPen(col)
             painter.drawText(QPointF(lx, y_base), line)
 
-        if show_caret:
+        if show_caret and not moving_box:
             last_line = lines[-1] if lines else ""
             caret_x = lx + fm.horizontalAdvance(last_line) + 3.0
             caret_top = ly - fm.ascent() * 0.6 + (len(lines) - 1) * line_h
@@ -312,8 +338,15 @@ class ScreenOverlayWindow(QWidget):
         ox, oy = float(self._geo.x()), float(self._geo.y())
 
         active_text = self._ctrl.active_text
-        if active_text is not None and self.contains_global(active_text.x, active_text.y, margin=600.0):
-            self._draw_text_item(painter, active_text, ox, oy, show_caret=True)
+        if active_text is not None and self.contains_global(active_text.x, active_text.y, margin=700.0):
+            self._draw_text_item(
+                painter,
+                active_text,
+                ox,
+                oy,
+                show_caret=True,
+                moving_box=self._ctrl.text_moving,
+            )
 
         segs = self._ctrl.laser_segments
         if segs:
@@ -398,6 +431,9 @@ class MultiScreenOverlay(QObject):
         self._redo_stack: List[CanvasItem] = []
         self._active_stroke: Optional[Stroke] = None
         self.active_text: Optional[TextItem] = None
+        self.text_moving: bool = False
+        self._smooth_x: float = 0.0
+        self._smooth_y: float = 0.0
 
         self.laser_segments: List[LaserSegment] = []
         self._laser_last_pt: Optional[Tuple[float, float]] = None
@@ -512,6 +548,15 @@ class MultiScreenOverlay(QObject):
             except Exception:
                 pass
 
+        # In live Move Text mode, drag the uncommitted text cleanly across any monitor!
+        if self.text_moving and self.active_text is not None:
+            old_x, old_y = self.active_text.x, self.active_text.y
+            self.active_text.x = nx
+            self.active_text.y = ny
+            self._mark_screens_near(old_x, old_y, 700.0)
+            self._mark_screens_near(nx, ny, 700.0)
+            return nx, ny
+
         if air_draw:
             if self._active_stroke is None and self.indicator_tool != "laser":
                 self.begin_stroke(nx, ny, self.indicator_tool, self.indicator_color, self.indicator_size)
@@ -596,6 +641,8 @@ class MultiScreenOverlay(QObject):
             width=max(2.0, float(width)),
             points=[StrokePoint(x=x, y=y, t=now, width_scale=1.0)],
         )
+        self._smooth_x = x
+        self._smooth_y = y
         self._active_stroke = stroke
         self._redo_stack.clear()
         for win in self._windows.values():
@@ -618,18 +665,27 @@ class MultiScreenOverlay(QObject):
             if dist > 220.0:
                 self._laser_last_pt = (x, y)
                 return
-            if dist >= 1.5:
-                self.laser_segments.append(LaserSegment(lx, ly, x, y, self.indicator_color, now))
-                self._laser_last_pt = (x, y)
-                self._mark_screens_near(x, y, 36.0)
+            if dist >= 1.8:
+                sx = lx + (x - lx) * 0.62
+                sy = ly + (y - ly) * 0.62
+                self.laser_segments.append(LaserSegment(lx, ly, sx, sy, self.indicator_color, now))
+                self._laser_last_pt = (sx, sy)
+                self._mark_screens_near(sx, sy, 36.0)
             return
 
         stroke = self._active_stroke
         if stroke is None:
             return
+
+        # Real-time adaptive EMA smoothing eliminates hand jiggle while staying snappy on fast moves
+        raw_dist = math.hypot(x - self._smooth_x, y - self._smooth_y)
+        alpha = min(0.72, max(0.28, raw_dist / 28.0))
+        self._smooth_x += (x - self._smooth_x) * alpha
+        self._smooth_y += (y - self._smooth_y) * alpha
+
         prev = stroke.points[-1]
-        dist = math.hypot(x - prev.x, y - prev.y)
-        if dist < 1.0:
+        dist = math.hypot(self._smooth_x - prev.x, self._smooth_y - prev.y)
+        if dist < 2.8:
             return
 
         dt = max(0.004, now - prev.t)
@@ -638,26 +694,54 @@ class MultiScreenOverlay(QObject):
         if stroke.tool == "calligraphy":
             w_scale = max(0.35, min(1.55, 1.45 - (speed / 2200.0)))
 
-        stroke.points.append(StrokePoint(x=x, y=y, t=now, width_scale=w_scale))
+        stroke.points.append(StrokePoint(x=self._smooth_x, y=self._smooth_y, t=now, width_scale=w_scale))
         for win in self._windows.values():
             if win.draw_latest_segment(stroke):
                 self._dirty_screens.add(win)
+
+    @staticmethod
+    def _polish_stroke_points(stroke: Stroke) -> None:
+        """Fast 1-pass curve smoothing on stroke completion for silky-smooth lines."""
+        pts = stroke.points
+        n = len(pts)
+        if n < 5 or stroke.tool == "eraser":
+            return
+        smoothed = [pts[0]]
+        for i in range(1, n - 1):
+            p0, p1, p2 = pts[i - 1], pts[i], pts[i + 1]
+            smoothed.append(
+                StrokePoint(
+                    x=p0.x * 0.22 + p1.x * 0.56 + p2.x * 0.22,
+                    y=p0.y * 0.22 + p1.y * 0.56 + p2.y * 0.22,
+                    t=p1.t,
+                    width_scale=p1.width_scale,
+                )
+            )
+        smoothed.append(pts[-1])
+        stroke.points = smoothed
 
     def end_stroke(self) -> None:
         self.indicator_drawing = False
         self._laser_last_pt = None
         if self._active_stroke is not None:
+            self._polish_stroke_points(self._active_stroke)
             self._items.append(self._active_stroke)
-            was_hl = self._active_stroke.tool == "highlighter"
             self._active_stroke = None
-            if was_hl:
-                self._rebuild_all()
+            self._rebuild_all()
         self._mark_screens_near(self.indicator_pos[0], self.indicator_pos[1], 40.0)
 
     def text_begin(self, x: float, y: float, color: str, font_size: int) -> None:
         self.text_commit()
+        self.text_moving = False
         self.active_text = TextItem(x=x, y=y, text="", color=color, font_size=max(16, min(96, int(font_size))))
         self._mark_screens_near(x, y, 600.0)
+
+    def text_set_moving(self, moving: bool) -> None:
+        self.text_moving = bool(moving) and (self.active_text is not None)
+        if self.active_text is not None:
+            if self.text_moving:
+                self.indicator_pos = (self.active_text.x, self.active_text.y)
+            self._mark_screens_near(self.active_text.x, self.active_text.y, 700.0)
 
     def text_update(self, text: str, color: Optional[str] = None, font_size: Optional[int] = None) -> None:
         if self.active_text is None:
@@ -678,6 +762,7 @@ class MultiScreenOverlay(QObject):
         self._mark_screens_near(self.active_text.x, self.active_text.y, 700.0)
 
     def text_commit(self) -> None:
+        self.text_moving = False
         if self.active_text is None:
             return
         item = self.active_text
@@ -690,6 +775,7 @@ class MultiScreenOverlay(QObject):
             self._mark_screens_near(item.x, item.y, 600.0)
 
     def text_cancel(self) -> None:
+        self.text_moving = False
         if self.active_text is not None:
             ax, ay = self.active_text.x, self.active_text.y
             self.active_text = None
@@ -774,6 +860,8 @@ class MultiScreenOverlay(QObject):
             elif cmd == "text_update":
                 text, color, font_size = payload
                 self.text_update(text, color, font_size)
+            elif cmd == "text_move_mode":
+                self.text_set_moving(bool(payload))
             elif cmd == "text_commit":
                 self.text_commit()
             elif cmd == "text_cancel":
