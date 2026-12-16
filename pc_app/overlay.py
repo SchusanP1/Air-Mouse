@@ -724,10 +724,16 @@ class MultiScreenOverlay(QObject):
         self.indicator_drawing = False
         self._laser_last_pt = None
         if self._active_stroke is not None:
-            self._polish_stroke_points(self._active_stroke)
-            self._items.append(self._active_stroke)
+            finished = self._active_stroke
+            self._polish_stroke_points(finished)
+            self._items.append(finished)
             self._active_stroke = None
-            self._rebuild_all()
+            # Only rebuild monitors that this stroke actually touched (eliminates multi-monitor hitch on pen lift!)
+            margin = max(48.0, finished.width * 4.0)
+            for win in self._windows.values():
+                if any(win.contains_global(p.x, p.y, margin) for p in finished.points):
+                    win.rebuild_buffer(self._items, None)
+                    self._dirty_screens.add(win)
         self._mark_screens_near(self.indicator_pos[0], self.indicator_pos[1], 40.0)
 
     def text_begin(self, x: float, y: float, color: str, font_size: int) -> None:

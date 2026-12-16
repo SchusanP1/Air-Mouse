@@ -1011,8 +1011,8 @@
         }
       }
 
-      // Optional smooth rim-glide ONLY when finger is pressed all the way at the outer edge (>86%)
-      if (state.joyActive) {
+      // Optional smooth rim-glide ONLY when finger has broken free and is pressed at the outer edge (>86%)
+      if (state.joyActive && !state.padCenterLocked) {
         const edgeMag = Math.max(Math.abs(state.joyNx), Math.abs(state.joyNy));
         if (edgeMag > 0.86) {
           const push = (edgeMag - 0.86) / 0.14;
@@ -1422,23 +1422,22 @@
     const wy = rawWy - state.biasWy;
     const wz = rawWz - state.biasWz;
 
-    // Full 3D gravity-projected orthonormal basis (works Flat, 45° Remote, Vertically Straight 90°, AND Landscape!)
+    // Full 3D gravity-projected orthonormal basis (ZERO cancellation at 30°–90° AND works Flat, Upright & Landscape!)
     let yawRate = wz;
     let pitchRate = wx;
     if (hasGravity) {
-      // 1. Horizontal aiming around true World-UP axis u:
-      //    Flat (uz=1) -> wz; Vertically Straight (uy=1) -> wy; Landscape (ux=±1) -> ±wx!
+      // 1. Exact World-UP yaw rate (unit magnitude across ALL angles: Flat -> wz, 45° -> 0.7*wy+0.7*wz, 90° -> wy, Landscape -> ±wx)
       yawRate = wx * ux + wy * uy + wz * uz;
 
-      // 2. When held horizontally flat (|uz| > 0.50), tilting/rolling left or right (wy) ALSO steers left/right!
-      if (Math.abs(uz) > 0.50) {
-        const flatWeight = Math.min(1.0, (Math.abs(uz) - 0.50) / 0.35);
-        // Right-hand rule around +Y: tilting right edge down is +wy -> move cursor RIGHT (dx > 0 -> subtract from yawRate)
-        yawRate -= wy * flatWeight * 0.90;
+      // 2. Flat-table roll-to-steer ONLY when phone is truly flat (|uz| > 0.88, <28° from horizontal)
+      //    and user is rolling side-to-side (|wy| > 1.2 * |wz|). At 30°–90° holding angles flatWeight = 0 so ZERO cancellation!
+      if (Math.abs(uz) > 0.88 && Math.abs(wy) > Math.abs(wz) * 1.2) {
+        const flatWeight = Math.min(1.0, (Math.abs(uz) - 0.88) / 0.10);
+        yawRate -= wy * flatWeight * 0.95;
       }
 
-      // 3. Vertical aiming around Screen-Right axis r = blend between (1,0,0) when flat & (uy,-ux,0)/xyMag when upright/landscape:
-      //    Flat -> +wx; Vertically Straight (uy=1) -> +wx; Landscape Left (ux=1) -> -wy; Landscape Right (ux=-1) -> +wy!
+      // 3. Vertical aiming around Screen-Right axis r:
+      //    Flat -> +wx; Angled/Vertical -> +wx; Landscape Left (ux=1) -> -wy; Landscape Right (ux=-1) -> +wy
       const xyMag = Math.hypot(ux, uy);
       if (xyMag > 0.25) {
         const upBlend = Math.min(1.0, (xyMag - 0.25) / 0.35);
@@ -1453,34 +1452,41 @@
 
     if (state.swapXY) { const tmp = yawRate; yawRate = pitchRate; pitchRate = tmp; }
 
-    // Suppress gyro micro-shake ONLY when user has broken free from center and is actively sliding on Draw Pad!
-    if (state.joyActive && !state.padCenterLocked && (now - state.padLastMoveTs) < 220) {
-      state.emaYaw *= 0.5;
-      state.emaPitch *= 0.5;
+    // Suppress gyro micro-shake ONLY while finger is actively sliding on the Draw Pad (never after release!)
+    if (state.joyActive && !state.padCenterLocked && (now - state.padLastMoveTs) < 160) {
+      state.emaYaw = 0;
+      state.emaPitch = 0;
       return;
     }
 
-    const deadzone = 1.15;
+    const deadzone = 0.72;
     const rawMag = Math.hypot(yawRate, pitchRate);
     if (rawMag < deadzone) {
-      state.emaYaw *= 0.45;
-      state.emaPitch *= 0.45;
+      state.emaYaw *= 0.35;
+      state.emaPitch *= 0.35;
       return;
     }
 
+    // Crisp, consistent precision response curve (tight tracking for small moves, smooth glide for wide sweeps)
     const normSpeed = Math.max(0, rawMag - deadzone);
-    const alpha = Math.min(0.72, 0.28 + normSpeed / 120.0);
+    const alpha = Math.min(0.84, 0.44 + normSpeed / 95.0);
     state.emaYaw += (yawRate - state.emaYaw) * alpha;
     state.emaPitch += (pitchRate - state.emaPitch) * alpha;
 
-    const accel = 1.0 + Math.min(2.1, normSpeed / 58.0);
-    const baseGain = 36.0 * state.sensitivity * accel;
+    const accel = 1.0 + Math.min(1.55, normSpeed / 72.0);
+    const baseGain = 38.0 * state.sensitivity * accel;
 
-    state.pendingDx += (state.invertX ? 1 : -1) * state.emaYaw * dt * baseGain;
-    state.pendingDy += (state.invertY ? 1 : -1) * state.emaPitch * dt * baseGain;
+    const dx = (state.invertX ? 1 : -1) * state.emaYaw * dt * baseGain;
+    const dy = (state.invertY ? 1 : -1) * state.emaPitch * dt * baseGain;
+    state.pendingDx += dx;
+    state.pendingDy += dy;
     if (sendBinaryMove(state.pendingDx, state.pendingDy)) {
       state.pendingDx = 0;
       state.pendingDy = 0;
+    } else {
+      // Prevent stale delta backlog if WebSocket briefly saturates
+      state.pendingDx = Math.max(-120, Math.min(120, state.pendingDx));
+      state.pendingDy = Math.max(-120, Math.min(120, state.pendingDy));
     }
   }
 
@@ -1672,7 +1678,8 @@
   });
 
   const releaseTrigger = (e) => {
-    if (e.pointerId !== triggerPointerId) return;
+    if (e && e.pointerId !== undefined && triggerPointerId !== null && e.pointerId !== triggerPointerId) return;
+    if (triggerPointerId === null && !state.joyActive) return;
     triggerPointerId = null;
     state.joyActive = false;
     state.padCenterLocked = false;
@@ -1682,6 +1689,13 @@
     state.joyNy = 0;
     state.emaPadDx = 0;
     state.emaPadDy = 0;
+    state.padLastMoveTs = 0;
+    // Reset gyro filter & pending delta cleanly so gyro resumes immediately at full precision!
+    state.emaYaw = 0;
+    state.emaPitch = 0;
+    state.pendingDx = 0;
+    state.pendingDy = 0;
+    state.lastMotionTime = 0;
     setKnobOffset(0, 0, true);
     if (state.triggerPressed) endPenPress();
     else updateToolUI();
@@ -1694,6 +1708,7 @@
   };
   el.btnDrawTrigger.addEventListener("pointerup", releaseTrigger);
   el.btnDrawTrigger.addEventListener("pointercancel", releaseTrigger);
+  el.btnDrawTrigger.addEventListener("lostpointercapture", releaseTrigger);
 
   // ---------- Unified Tap & Long-Press Helper ----------
   function bindTapHold(element, { holdMs = 420, ignoreSelector, onTap, onDoubleTap, onHold, onUp }) {
