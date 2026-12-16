@@ -163,6 +163,7 @@
     pendingDy: 0,
 
     penTool: readPref("airmouse_tool", "pen"),
+    prevPenTool: readPref("airmouse_prevtool", readPref("airmouse_tool", "pen") === "laser" ? "pen" : "laser"),
     penColor: readPref("airmouse_color", "#FF2A2A"),
     penWidth: parseInt(readPref("airmouse_width", "5"), 10) || 5,
     spotEraserActive: false,
@@ -247,6 +248,7 @@
     btnPen: document.getElementById("btnPen"),
     penColorChip: document.getElementById("penColorChip"),
     penLabel: document.getElementById("penLabel"),
+    penSub: document.getElementById("penSub"),
 
     btnErase: document.getElementById("btnErase"),
     eraseBadge: document.getElementById("eraseBadge"),
@@ -360,6 +362,7 @@
       invertY: state.invertY,
       swapXY: state.swapXY,
       penTool: state.penTool,
+      prevPenTool: state.prevPenTool,
       penColor: state.penColor,
       penWidth: state.penWidth,
       kbdFontSize: state.kbdFontSize,
@@ -384,6 +387,7 @@
     writePref("airmouse_invy", state.invertY ? "1" : "0");
     writePref("airmouse_swapxy", state.swapXY ? "1" : "0");
     writePref("airmouse_tool", state.penTool);
+    writePref("airmouse_prevtool", state.prevPenTool);
     writePref("airmouse_color", state.penColor);
     writePref("airmouse_width", state.penWidth);
     writePref("airmouse_kbdsize", state.kbdFontSize);
@@ -425,6 +429,7 @@
     if (typeof p.invertY === "boolean") state.invertY = p.invertY;
     if (typeof p.swapXY === "boolean") state.swapXY = p.swapXY;
     if (typeof p.penTool === "string") state.penTool = p.penTool;
+    if (typeof p.prevPenTool === "string" && p.prevPenTool !== state.penTool) state.prevPenTool = p.prevPenTool;
     if (typeof p.penColor === "string") state.penColor = p.penColor;
     if (typeof p.penWidth === "number") state.penWidth = p.penWidth;
     if (typeof p.kbdFontSize === "number") state.kbdFontSize = p.kbdFontSize;
@@ -1197,6 +1202,8 @@
     const toolNames = { pen: "PEN", marker: "MARKER", highlighter: "HIGHLIGHT", laser: "LASER", calligraphy: "BRUSH" };
     el.penColorChip.style.background = state.penColor;
     el.penLabel.textContent = toolNames[state.penTool] || "PEN";
+    const prevName = toolNames[state.prevPenTool] || "LASER";
+    if (el.penSub) el.penSub.textContent = `2× TAP → ${prevName} · TAP PENS`;
 
     if (state.kbdMoving) {
       el.triggerTitle.textContent = "✥ DRAG TO MOVE TEXT";
@@ -2030,19 +2037,74 @@
   }
 
   // ---------- BUTTONS 01-04 & EXTRAS ----------
-  bindTapHold(el.btnPen, {
-    holdMs: 360,
-    onTap: () => {
-      if (state.spotEraserActive) {
-        state.spotEraserActive = false;
-        updateToolUI();
-        showToast(`${state.penTool.toUpperCase()} ACTIVE`);
-        return;
+  function swapToPreviousTool() {
+    const toolNames = { pen: "PEN", marker: "MARKER", highlighter: "HIGHLIGHT", laser: "LASER", calligraphy: "BRUSH" };
+    if (state.triggerPressed) endPenPress();
+    state.spotEraserActive = false;
+    const prev = (state.prevPenTool && state.prevPenTool !== state.penTool)
+      ? state.prevPenTool
+      : (state.penTool === "laser" ? "pen" : "laser");
+    state.prevPenTool = state.penTool;
+    state.penTool = prev;
+    updateToolUI();
+    scheduleSaveProfileToServer();
+    haptic([12, 26, 12], true);
+    showToast(`${toolNames[state.penTool] || state.penTool.toUpperCase()}  (2× → ${toolNames[state.prevPenTool] || state.prevPenTool.toUpperCase()})`);
+  }
+
+  // Button 01 (Tool / Laser / Pen): Single Tap or Hold opens Pen Options; Double-Tap swaps Current <-> Previous Tool!
+  {
+    let penPtr = null, penHoldTimer = null, penSingleTapTimer = null, penHeld = false, penLastTapTs = 0;
+
+    el.btnPen.addEventListener("pointerdown", (e) => {
+      if (state.editMode) return;
+      e.preventDefault();
+      penPtr = e.pointerId;
+      try { el.btnPen.setPointerCapture(e.pointerId); } catch (_) {}
+      penHeld = false;
+      el.btnPen.classList.add("pressed");
+      clearTimeout(penHoldTimer);
+      penHoldTimer = setTimeout(() => {
+        penHeld = true;
+        clearTimeout(penSingleTapTimer);
+        penLastTapTs = 0;
+        haptic(20);
+        openPenSheet();
+      }, 340);
+    });
+
+    const endPenBtn = (e, cancelled) => {
+      if (penPtr !== e.pointerId) return;
+      penPtr = null;
+      clearTimeout(penHoldTimer);
+      el.btnPen.classList.remove("pressed");
+      if (cancelled || penHeld) return;
+
+      const now = performance.now();
+      if (now - penLastTapTs < 320) {
+        // Double-press -> immediately swap to previous tool (e.g. LASER <-> PEN) without opening sheet!
+        clearTimeout(penSingleTapTimer);
+        penLastTapTs = 0;
+        swapToPreviousTool();
+      } else {
+        penLastTapTs = now;
+        clearTimeout(penSingleTapTimer);
+        penSingleTapTimer = setTimeout(() => {
+          penLastTapTs = 0;
+          haptic(10);
+          if (state.spotEraserActive) {
+            state.spotEraserActive = false;
+            updateToolUI();
+            showToast(`${state.penTool.toUpperCase()} ACTIVE`);
+            return;
+          }
+          openPenSheet();
+        }, 250);
       }
-      openPenSheet();
-    },
-    onHold: () => openPenSheet(),
-  });
+    };
+    el.btnPen.addEventListener("pointerup", (e) => endPenBtn(e, false));
+    el.btnPen.addEventListener("pointercancel", (e) => endPenBtn(e, true));
+  }
 
   bindTapHold(el.btnErase, {
     holdMs: 420,
@@ -2248,7 +2310,11 @@
   el.toolGrid.querySelectorAll(".tool-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       haptic(12);
-      state.penTool = chip.dataset.tool;
+      const nextTool = chip.dataset.tool;
+      if (nextTool && nextTool !== state.penTool) {
+        state.prevPenTool = state.penTool;
+        state.penTool = nextTool;
+      }
       state.spotEraserActive = false;
       updateToolUI();
       scheduleSaveProfileToServer();
