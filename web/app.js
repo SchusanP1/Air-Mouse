@@ -294,6 +294,15 @@
 
     toast: document.getElementById("toast"),
     iosHapticLabel: document.getElementById("iosHapticLabel"),
+
+    calWizard: document.getElementById("calWizard"),
+    calStepDots: document.getElementById("calStepDots"),
+    calStage: document.getElementById("calStage"),
+    calArrow: document.getElementById("calArrow"),
+    calTitle: document.getElementById("calTitle"),
+    calDesc: document.getElementById("calDesc"),
+    calBarFill: document.getElementById("calBarFill"),
+    calActionBtn: document.getElementById("calActionBtn"),
   };
 
   // ---------- Helpers + Whole-UI iPhone Taptic Engine & Android Haptics ----------
@@ -1282,8 +1291,223 @@
     }
   }
 
-  // Real 0.7s Zero-Drift Gyro Calibration + Recenter (Works on iOS & Android!)
-  let calTimer = null;
+  // Shared 3D gravity-projected orthonormal basis (used by both live Gyro AND Calibration Wizard!)
+  function projectGyro3D(wx, wy, wz, ux, uy, uz, hasGravity) {
+    let yawRate = wz;
+    let pitchRate = wx;
+    if (hasGravity) {
+      yawRate = wx * ux + wy * uy + wz * uz;
+      if (Math.abs(uz) > 0.88 && Math.abs(wy) > Math.abs(wz) * 1.2) {
+        const flatWeight = Math.min(1.0, (Math.abs(uz) - 0.88) / 0.10);
+        yawRate -= wy * flatWeight * 0.95;
+      }
+      const xyMag = Math.hypot(ux, uy);
+      if (xyMag > 0.25) {
+        const upBlend = Math.min(1.0, (xyMag - 0.25) / 0.35);
+        const rx = (1.0 - upBlend) * 1.0 + upBlend * (uy / xyMag);
+        const ry = upBlend * (-ux / xyMag);
+        const rLen = Math.hypot(rx, ry) || 1.0;
+        pitchRate = wx * (rx / rLen) + wy * (ry / rLen);
+      } else {
+        pitchRate = wx;
+      }
+    }
+    return { yawRate, pitchRate };
+  }
+
+  // ---------- INTERACTIVE 5-STEP GYRO CALIBRATION WIZARD (STILL -> UP -> DOWN -> LEFT -> RIGHT -> PERFECT!) ----------
+  const CAL_STEPS = [
+    { key: "still", arrow: "◎", dirClass: "",          title: "HOLD PHONE STILL",      desc: "Hold comfortably in your hand to zero out sensor drift..." },
+    { key: "up",    arrow: "↑", dirClass: "dir-up",    title: "MOVE YOUR PHONE UP",    desc: "Tilt or aim your phone upward ↑" },
+    { key: "down",  arrow: "↓", dirClass: "dir-down",  title: "NOW MOVE DOWN",         desc: "Tilt or aim your phone downward ↓" },
+    { key: "left",  arrow: "←", dirClass: "dir-left",  title: "NOW MOVE LEFT",         desc: "Pan or move your phone to the left ←" },
+    { key: "right", arrow: "→", dirClass: "dir-right", title: "NOW MOVE RIGHT",        desc: "Pan or move your phone to the right →" },
+  ];
+
+  const calWiz = {
+    active: false,
+    stepIdx: 0,
+    stepStartTs: 0,
+    lastSampleTs: 0,
+    stillSamples: [],
+    rawBias: [0, 0, 0],
+    progressDeg: 0,
+    targetDeg: 13.5,
+    // Accumulated projected motion per step for both candidate mappings ("android" W3C & "ios" WebKit)
+    acc: null,
+    stillTimer: null,
+    closeTimer: null,
+  };
+
+  function makeEmptyCalAcc() {
+    const mk = () => ({ upY: 0, upP: 0, downY: 0, downP: 0, leftY: 0, leftP: 0, rightY: 0, rightP: 0 });
+    return { android: mk(), ios: mk() };
+  }
+
+  function renderCalWizardStep(idx, isDone = false) {
+    el.calStepDots.querySelectorAll(".cal-dot").forEach((dot, i) => {
+      dot.classList.toggle("done", isDone || i < idx);
+      dot.classList.toggle("active", !isDone && i === idx);
+    });
+    el.calStage.classList.remove("dir-up", "dir-down", "dir-left", "dir-right", "done");
+
+    if (isDone) {
+      el.calStage.classList.add("done");
+      el.calArrow.textContent = "✓";
+      el.calTitle.textContent = "CALIBRATED PERFECTLY ✓";
+      el.calDesc.textContent = "Your phone is calibrated perfectly for Air Mouse!";
+      el.calBarFill.style.width = "100%";
+      el.calActionBtn.textContent = "DONE ✓";
+      el.calActionBtn.classList.add("done");
+      return;
+    }
+
+    const st = CAL_STEPS[idx];
+    if (st.dirClass) el.calStage.classList.add(st.dirClass);
+    el.calArrow.textContent = st.arrow;
+    el.calTitle.textContent = st.title;
+    el.calDesc.textContent = st.desc;
+    el.calBarFill.style.width = "0%";
+    el.calActionBtn.textContent = "CANCEL";
+    el.calActionBtn.classList.remove("done");
+  }
+
+  function closeCalibrationWizard() {
+    calWiz.active = false;
+    state.calibrating = false;
+    clearInterval(calWiz.stillTimer);
+    clearTimeout(calWiz.closeTimer);
+    el.calWizard.classList.remove("show");
+    el.calibrateTopBtn.classList.remove("calibrating");
+    el.settingsCalibrateBtn.textContent = "⊕ CALIBRATE GYRO (UP · DOWN · LEFT · RIGHT)";
+    state.emaYaw = 0;
+    state.emaPitch = 0;
+    state.pendingDx = 0;
+    state.pendingDy = 0;
+    state.lastMotionTime = 0;
+  }
+
+  function advanceCalStep() {
+    calWiz.stepIdx += 1;
+    calWiz.stepStartTs = performance.now();
+    calWiz.lastSampleTs = 0;
+    calWiz.progressDeg = 0;
+    if (calWiz.stepIdx >= CAL_STEPS.length) {
+      finalizeCalibrationWizard();
+      return;
+    }
+    haptic(16, true);
+    renderCalWizardStep(calWiz.stepIdx, false);
+  }
+
+  function finalizeCalibrationWizard() {
+    calWiz.active = false;
+    state.calibrating = false;
+    clearInterval(calWiz.stillTimer);
+
+    // Pick the hardware mapping ("android" W3C vs "ios" WebKit), swapXY, and exact +/- signs from user's real UP/DOWN/LEFT/RIGHT moves!
+    let best = { score: -Infinity, mode: isIOS ? "ios" : "android", swap: false, invX: false, invY: false };
+    for (const mode of ["android", "ios"]) {
+      const m = calWiz.acc[mode];
+      const vPitch = m.upP - m.downP;
+      const vYaw   = m.upY - m.downY;
+      const hYaw   = m.leftY - m.rightY;
+      const hPitch = m.leftP - m.rightP;
+      const platformBonus = ((mode === "ios") === isIOS) ? 2.5 : 0;
+
+      // Candidate A: normal (swapXY = false)
+      const scoreNormal = Math.abs(vPitch) + Math.abs(hYaw) - 0.55 * (Math.abs(vYaw) + Math.abs(hPitch)) + platformBonus + 1.5;
+      if (scoreNormal > best.score) {
+        best = { score: scoreNormal, mode, swap: false, invX: hYaw < 0, invY: vPitch < 0 };
+      }
+
+      // Candidate B: swapped axes (swapXY = true)
+      const scoreSwap = Math.abs(vYaw) + Math.abs(hPitch) - 0.55 * (Math.abs(vPitch) + Math.abs(hYaw)) + platformBonus;
+      if (scoreSwap > best.score) {
+        best = { score: scoreSwap, mode, swap: true, invX: hPitch < 0, invY: vYaw < 0 };
+      }
+    }
+
+    state.gyroMode = best.mode;
+    state.swapXY = best.swap;
+    state.invertX = best.invX;
+    state.invertY = best.invY;
+
+    const [ba, bb, bg] = calWiz.rawBias;
+    if (best.mode === "android") {
+      state.biasWx = bb; state.biasWy = bg; state.biasWz = ba;
+    } else {
+      state.biasWx = ba; state.biasWy = bb; state.biasWz = bg;
+    }
+
+    state.emaYaw = 0;
+    state.emaPitch = 0;
+    state.pendingDx = 0;
+    state.pendingDy = 0;
+    state.lastMotionTime = 0;
+    state.lastOrientAlpha = null;
+    state.lastOrientBeta = null;
+
+    syncSettingsUI();
+    sendJson({ type: "recenter" });
+    scheduleSaveProfileToServer(true);
+
+    renderCalWizardStep(CAL_STEPS.length, true);
+    el.calibrateTopBtn.classList.remove("calibrating");
+    el.settingsCalibrateBtn.textContent = "⊕ CALIBRATE GYRO (UP · DOWN · LEFT · RIGHT)";
+    haptic([16, 36, 20], true);
+    showToast("PHONE CALIBRATED PERFECTLY ✓");
+
+    clearTimeout(calWiz.closeTimer);
+    calWiz.closeTimer = setTimeout(() => {
+      el.calWizard.classList.remove("show");
+    }, 1500);
+  }
+
+  function processCalibrationMotion(a, b, g, ux, uy, uz, hasGravity, now) {
+    if (!calWiz.active) return;
+    const step = CAL_STEPS[calWiz.stepIdx];
+    if (!step) return;
+
+    if (step.key === "still") {
+      calWiz.stillSamples.push([a, b, g]);
+      return;
+    }
+
+    // Brief 180ms settle pause between steps so leftover motion from previous step isn't counted
+    if (now - calWiz.stepStartTs < 180) {
+      calWiz.lastSampleTs = now;
+      return;
+    }
+
+    const dt = calWiz.lastSampleTs ? Math.min(0.05, Math.max(0.004, (now - calWiz.lastSampleTs) / 1000)) : 0.016;
+    calWiz.lastSampleTs = now;
+
+    const ca = a - calWiz.rawBias[0];
+    const cb = b - calWiz.rawBias[1];
+    const cg = g - calWiz.rawBias[2];
+    const speedMag = Math.hypot(ca, cb, cg);
+    if (speedMag < 10.0) return; // Wait for deliberate movement in requested direction
+
+    const projAndroid = projectGyro3D(cb, cg, ca, ux, uy, uz, hasGravity);
+    const projIOS     = projectGyro3D(ca, cb, cg, ux, uy, uz, hasGravity);
+
+    const kY = step.key + "Y";
+    const kP = step.key + "P";
+    calWiz.acc.android[kY] += projAndroid.yawRate * dt;
+    calWiz.acc.android[kP] += projAndroid.pitchRate * dt;
+    calWiz.acc.ios[kY]     += projIOS.yawRate * dt;
+    calWiz.acc.ios[kP]     += projIOS.pitchRate * dt;
+
+    calWiz.progressDeg += speedMag * dt;
+    const pct = Math.min(100, Math.round((calWiz.progressDeg / calWiz.targetDeg) * 100));
+    el.calBarFill.style.width = `${pct}%`;
+
+    if (calWiz.progressDeg >= calWiz.targetDeg) {
+      advanceCalStep();
+    }
+  }
+
   async function startCalibration() {
     if (!state.gyroPermissionGranted) {
       await enableGyro(true);
@@ -1293,49 +1517,57 @@
       el.gyroToggleBtn.classList.add("active");
       el.gyroBtnText.textContent = "ON";
     }
-    state.calibrating = true;
-    state.calSamples = [];
-    state.emaYaw = 0;
-    state.emaPitch = 0;
-    state.pendingDx = 0;
-    state.pendingDy = 0;
-    state.lastOrientAlpha = null;
-    state.lastOrientBeta = null;
-    el.calibrateTopBtn.classList.add("calibrating");
-    el.settingsCalibrateBtn.textContent = "⊕ CALIBRATING — HOLD STILL...";
-    haptic(16, true);
-    showToast("HOLD PHONE STILL — CALIBRATING...");
+    if (state.triggerPressed) endPenPress();
+    el.settingsBackdrop.classList.remove("open");
 
-    clearTimeout(calTimer);
-    calTimer = setTimeout(() => {
-      state.calibrating = false;
-      el.calibrateTopBtn.classList.remove("calibrating");
-      el.settingsCalibrateBtn.textContent = "⊕ CALIBRATE GYRO (HOLD STILL 1s)";
-      if (state.calSamples.length >= 4) {
-        let sx = 0, sy = 0, sz = 0;
-        for (const s of state.calSamples) { sx += s[0]; sy += s[1]; sz += s[2]; }
-        const n = state.calSamples.length;
-        state.biasWx = sx / n;
-        state.biasWy = sy / n;
-        state.biasWz = sz / n;
-      } else {
-        state.biasWx = 0;
-        state.biasWy = 0;
-        state.biasWz = 0;
+    clearInterval(calWiz.stillTimer);
+    clearTimeout(calWiz.closeTimer);
+
+    calWiz.active = true;
+    state.calibrating = true;
+    calWiz.stepIdx = 0;
+    calWiz.stepStartTs = performance.now();
+    calWiz.lastSampleTs = 0;
+    calWiz.stillSamples = [];
+    calWiz.rawBias = [0, 0, 0];
+    calWiz.progressDeg = 0;
+    calWiz.acc = makeEmptyCalAcc();
+
+    el.calibrateTopBtn.classList.add("calibrating");
+    el.calWizard.classList.add("show");
+    renderCalWizardStep(0, false);
+    haptic(14, true);
+
+    const stillMs = 650;
+    const t0 = performance.now();
+    calWiz.stillTimer = setInterval(() => {
+      if (!calWiz.active || calWiz.stepIdx !== 0) {
+        clearInterval(calWiz.stillTimer);
+        return;
       }
-      state.calSamples = [];
-      sendJson({ type: "recenter" });
-      scheduleSaveProfileToServer();
-      haptic([14, 30, 14], true);
-      showToast("GYRO CALIBRATED ✓ · ZERO DRIFT");
-    }, 700);
+      const pct = Math.min(100, Math.round(((performance.now() - t0) / stillMs) * 100));
+      el.calBarFill.style.width = `${pct}%`;
+      if (pct >= 100) {
+        clearInterval(calWiz.stillTimer);
+        if (calWiz.stillSamples.length >= 3) {
+          let sa = 0, sb = 0, sg = 0;
+          for (const s of calWiz.stillSamples) { sa += s[0]; sb += s[1]; sg += s[2]; }
+          const n = calWiz.stillSamples.length;
+          const clampB = (v) => Math.max(-8, Math.min(8, v));
+          calWiz.rawBias = [clampB(sa / n), clampB(sb / n), clampB(sg / n)];
+        }
+        advanceCalStep();
+      }
+    }, 35);
   }
 
-  el.calibrateTopBtn.addEventListener("click", () => startCalibration());
-  el.settingsCalibrateBtn.addEventListener("click", () => {
-    el.settingsBackdrop.classList.remove("open");
-    startCalibration();
+  el.calActionBtn.addEventListener("click", () => {
+    haptic(12, true);
+    closeCalibrationWizard();
   });
+
+  el.calibrateTopBtn.addEventListener("click", () => startCalibration());
+  el.settingsCalibrateBtn.addEventListener("click", () => startCalibration());
 
   function toggleGyro() {
     if (!state.gyroPermissionGranted) { enableGyro(false); return; }
@@ -1400,6 +1632,14 @@
     if (a === 0 && b === 0 && g === 0) return;
     state.receivedRotationRate = true;
 
+    const now = performance.now();
+
+    // If Interactive Calibration Wizard is open, feed live motion into STILL -> UP -> DOWN -> LEFT -> RIGHT steps!
+    if (state.calibrating && calWiz.active) {
+      processCalibrationMotion(a, b, g, ux, uy, uz, hasGravity, now);
+      return;
+    }
+
     // Platform-normalized (X=pitch, Y=roll, Z=yaw) angular rates in deg/s:
     //   - Android Chrome (W3C spec): alpha = Z (yaw), beta = X (pitch), gamma = Y (roll)
     //   - iOS Safari (WebKit):       alpha = X (pitch), beta = Y (roll), gamma = Z (yaw)
@@ -1408,12 +1648,6 @@
     const rawWy = androidW3C ? g : b;
     const rawWz = androidW3C ? a : g;
 
-    if (state.calibrating) {
-      state.calSamples.push([rawWx, rawWy, rawWz]);
-      return;
-    }
-
-    const now = performance.now();
     const dt = state.lastMotionTime ? Math.min(0.05, Math.max(0.004, (now - state.lastMotionTime) / 1000)) : 0.016;
     state.lastMotionTime = now;
 
@@ -1422,33 +1656,7 @@
     const wy = rawWy - state.biasWy;
     const wz = rawWz - state.biasWz;
 
-    // Full 3D gravity-projected orthonormal basis (ZERO cancellation at 30°–90° AND works Flat, Upright & Landscape!)
-    let yawRate = wz;
-    let pitchRate = wx;
-    if (hasGravity) {
-      // 1. Exact World-UP yaw rate (unit magnitude across ALL angles: Flat -> wz, 45° -> 0.7*wy+0.7*wz, 90° -> wy, Landscape -> ±wx)
-      yawRate = wx * ux + wy * uy + wz * uz;
-
-      // 2. Flat-table roll-to-steer ONLY when phone is truly flat (|uz| > 0.88, <28° from horizontal)
-      //    and user is rolling side-to-side (|wy| > 1.2 * |wz|). At 30°–90° holding angles flatWeight = 0 so ZERO cancellation!
-      if (Math.abs(uz) > 0.88 && Math.abs(wy) > Math.abs(wz) * 1.2) {
-        const flatWeight = Math.min(1.0, (Math.abs(uz) - 0.88) / 0.10);
-        yawRate -= wy * flatWeight * 0.95;
-      }
-
-      // 3. Vertical aiming around Screen-Right axis r:
-      //    Flat -> +wx; Angled/Vertical -> +wx; Landscape Left (ux=1) -> -wy; Landscape Right (ux=-1) -> +wy
-      const xyMag = Math.hypot(ux, uy);
-      if (xyMag > 0.25) {
-        const upBlend = Math.min(1.0, (xyMag - 0.25) / 0.35);
-        const rx = (1.0 - upBlend) * 1.0 + upBlend * (uy / xyMag);
-        const ry = upBlend * (-ux / xyMag);
-        const rLen = Math.hypot(rx, ry) || 1.0;
-        pitchRate = wx * (rx / rLen) + wy * (ry / rLen);
-      } else {
-        pitchRate = wx;
-      }
-    }
+    let { yawRate, pitchRate } = projectGyro3D(wx, wy, wz, ux, uy, uz, hasGravity);
 
     if (state.swapXY) { const tmp = yawRate; yawRate = pitchRate; pitchRate = tmp; }
 

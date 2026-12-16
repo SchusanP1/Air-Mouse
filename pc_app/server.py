@@ -651,16 +651,15 @@ class AirMouseServer(QObject):
             if not self.allow_clicking:
                 self.activity_event.emit("Click blocked (Whiteboard Mode)")
                 return
-            btn = data.get("button", "left")
-            if btn == "left":
-                self.mouse.left_click()
-                self.activity_event.emit("Left Click")
-            elif btn == "double":
-                self.mouse.double_click()
-                self.activity_event.emit("Double Click")
+            btn = str(data.get("button", "left"))
+            # Click atomically at the virtual phone pointer without disturbing the physical laptop mouse!
+            self.stroke_queue.append(("phone_click", btn))
+            if btn == "double":
+                self.activity_event.emit("Double Click (at Phone Pointer)")
             elif btn == "right":
-                self.mouse.right_click()
-                self.activity_event.emit("Right Click")
+                self.activity_event.emit("Right Click (at Phone Pointer)")
+            else:
+                self.activity_event.emit("Left Click (at Phone Pointer)")
             return
 
         if mtype == "scroll":

@@ -81,7 +81,7 @@ def main() -> int:
 
     stroke_queue: Deque[Tuple[str, Any]] = deque()
     mouse = MouseController()
-    overlay = WhiteboardOverlay(stroke_queue=stroke_queue)
+    overlay = WhiteboardOverlay(stroke_queue=stroke_queue, mouse=mouse)
     overlay.show()
 
     server = AirMouseServer(

@@ -999,3 +999,151 @@ button, .app-shell, .viewport-bg {
   background: rgba(255, 69, 58, 0.16);
   color: #FF555D;
 }
+
+/* ---------- Interactive Guided Gyro Calibration Wizard ---------- */
+.cal-wizard {
+  position: fixed;
+  inset: 0;
+  z-index: 58;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 8, 11, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.cal-wizard.show {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cal-card {
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 26px 22px 22px;
+  border-radius: 28px;
+  border: 1px solid var(--border-strong);
+  background: #121218;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
+}
+.cal-step-dots {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cal-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #2C2C38;
+  transition: all 0.22s ease;
+}
+.cal-dot.active {
+  width: 24px;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent-glow);
+}
+.cal-dot.done {
+  background: #30D158;
+  box-shadow: 0 0 10px rgba(48, 209, 88, 0.55);
+}
+.cal-stage {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.06) 0%, rgba(0, 0, 0, 0.28) 100%);
+  border: 2px solid var(--border-strong);
+  transition: border-color 0.22s ease, box-shadow 0.22s ease, background 0.22s ease;
+}
+.cal-stage.done {
+  border-color: #30D158;
+  background: rgba(48, 209, 88, 0.16);
+  box-shadow: 0 0 36px rgba(48, 209, 88, 0.48);
+}
+.cal-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2px dashed rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+}
+.cal-arrow {
+  font-size: 46px;
+  font-weight: 700;
+  line-height: 1;
+  color: #FFFFFF;
+  text-shadow: 0 0 18px var(--accent-glow);
+  will-change: transform;
+}
+.cal-stage.done .cal-arrow {
+  color: #30D158;
+  text-shadow: 0 0 22px rgba(48, 209, 88, 0.85);
+}
+.cal-stage.dir-up .cal-arrow    { animation: calMoveUp 0.9s ease-in-out infinite; }
+.cal-stage.dir-down .cal-arrow  { animation: calMoveDown 0.9s ease-in-out infinite; }
+.cal-stage.dir-left .cal-arrow  { animation: calMoveLeft 0.9s ease-in-out infinite; }
+.cal-stage.dir-right .cal-arrow { animation: calMoveRight 0.9s ease-in-out infinite; }
+
+@keyframes calMoveUp    { 0%, 100% { transform: translateY(7px); }  50% { transform: translateY(-9px); } }
+@keyframes calMoveDown  { 0%, 100% { transform: translateY(-7px); } 50% { transform: translateY(9px); } }
+@keyframes calMoveLeft  { 0%, 100% { transform: translateX(7px); }  50% { transform: translateX(-9px); } }
+@keyframes calMoveRight { 0%, 100% { transform: translateX(-7px); } 50% { transform: translateX(9px); } }
+
+.cal-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 1.8px;
+  color: #FFFFFF;
+}
+.cal-desc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+  min-height: 36px;
+}
+.cal-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: #23232E;
+  overflow: hidden;
+}
+.cal-bar-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent) 0%, #30D158 100%);
+  transition: width 0.08s linear;
+}
+.cal-action-btn {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elev);
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  cursor: pointer;
+}
+.cal-action-btn.done {
+  border-color: #30D158;
+  background: #30D158;
+  color: #08080A;
+}
+.cal-action-btn:active { transform: scale(0.97); }

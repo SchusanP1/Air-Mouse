@@ -352,7 +352,7 @@
 
         <div class="sheet-section">
           <span class="sheet-label">GYRO CALIBRATION &amp; SENSOR MODE</span>
-          <button class="cal-sheet-btn" id="settingsCalibrateBtn" type="button">⊕ CALIBRATE GYRO (HOLD STILL 1s)</button>
+          <button class="cal-sheet-btn" id="settingsCalibrateBtn" type="button">⊕ CALIBRATE GYRO (UP · DOWN · LEFT · RIGHT)</button>
           <div class="seg-control three" style="margin-top:8px;">
             <button class="seg-btn active" data-gyro-mode="auto" type="button">AUTO OS</button>
             <button class="seg-btn" data-gyro-mode="android" type="button">ANDROID</button>
@@ -426,6 +426,29 @@
       </p>
       <div class="approval-status-pill" id="gateStatusPill">● CONNECTING TO PC...</div>
       <button class="gate-reconnect-btn" id="gateReconnectBtn" type="button">↻ RECONNECT (NEEDS PC ACCEPT)</button>
+    </div>
+  </div>
+
+  <!-- INTERACTIVE GUIDED GYRO CALIBRATION WIZARD (STILL -> UP -> DOWN -> LEFT -> RIGHT -> PERFECT!) -->
+  <div class="cal-wizard" id="calWizard" role="dialog" aria-modal="true" aria-label="Gyro Calibration Wizard">
+    <div class="cal-card">
+      <div class="cal-step-dots" id="calStepDots">
+        <span class="cal-dot" data-step="0"></span>
+        <span class="cal-dot" data-step="1"></span>
+        <span class="cal-dot" data-step="2"></span>
+        <span class="cal-dot" data-step="3"></span>
+        <span class="cal-dot" data-step="4"></span>
+      </div>
+      <div class="cal-stage" id="calStage">
+        <div class="cal-ring"></div>
+        <span class="cal-arrow" id="calArrow">◎</span>
+      </div>
+      <h2 class="cal-title" id="calTitle">HOLD PHONE STILL</h2>
+      <p class="cal-desc" id="calDesc">Measuring zero-drift sensor baseline...</p>
+      <div class="cal-bar-track">
+        <div class="cal-bar-fill" id="calBarFill"></div>
+      </div>
+      <button class="cal-action-btn" id="calActionBtn" type="button">CANCEL</button>
     </div>
   </div>
 
