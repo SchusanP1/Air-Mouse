@@ -50,6 +50,9 @@
         </div>
 
         <div class="topbar-row2">
+          <button class="tool-pill-btn cal-btn" id="calibrateTopBtn" type="button" aria-label="Calibrate Gyro" title="Calibrate Gyro (Hold Still)">
+            <span>⊕ CAL</span>
+          </button>
           <button class="tool-pill-btn" id="oneHandBtn" type="button" aria-label="One-Hand Mode" title="One-Hand Mode">
             <span>1H</span>
           </button>
@@ -231,14 +234,15 @@
             <div class="joy-arena" id="joyArena">
               <div class="joy-crosshair-h"></div>
               <div class="joy-crosshair-v"></div>
+              <div class="joy-center-ring" id="joyCenterRing"></div>
               <div class="joy-knob" id="joyKnob">
                 <span class="trigger-dot" id="triggerDot"></span>
               </div>
             </div>
 
             <div class="trigger-meta">
-              <span class="trigger-title" id="triggerTitle">SLIDE &amp; DRAW FAST</span>
-              <span class="trigger-sub" id="triggerSub">Instant 1:1 hand movement · Works with Gyro too</span>
+              <span class="trigger-title" id="triggerTitle">HOLD CENTER · OR SLIDE</span>
+              <span class="trigger-sub" id="triggerSub">Hold center for Gyro draw · Slide wide for Pad draw</span>
             </div>
           </div>
         </section>
@@ -254,10 +258,10 @@
           </div>
           <div class="extra-bar" id="extraBar">
             <button class="extra-btn" id="btnExtra1" data-extra="recenter" type="button">
-              <span class="extra-icon">◎</span>
+              <span class="extra-icon" id="recenterIcon">◎</span>
               <div class="extra-text">
-                <span class="extra-title">RECENTER</span>
-                <span class="extra-sub">2× TAP · HOLD &amp; TILT SCROLL</span>
+                <span class="extra-title" id="recenterTitle"><span class="rec-word" id="recenterWord">RECENTER</span><span class="rec-slash" id="recenterSlash"> / </span><span class="scr-word" id="scrollWord">SCROLL</span></span>
+                <span class="extra-sub" id="recenterSub">2× TAP · HOLD SCROLL</span>
               </div>
             </button>
 
@@ -347,8 +351,14 @@
         </div>
 
         <div class="sheet-section">
-          <span class="sheet-label">GYRO ORIENTATION &amp; AXES</span>
-          <div class="seg-control three">
+          <span class="sheet-label">GYRO CALIBRATION &amp; SENSOR MODE</span>
+          <button class="cal-sheet-btn" id="settingsCalibrateBtn" type="button">⊕ CALIBRATE GYRO (HOLD STILL 1s)</button>
+          <div class="seg-control three" style="margin-top:8px;">
+            <button class="seg-btn active" data-gyro-mode="auto" type="button">AUTO OS</button>
+            <button class="seg-btn" data-gyro-mode="android" type="button">ANDROID</button>
+            <button class="seg-btn" data-gyro-mode="ios" type="button">iOS</button>
+          </div>
+          <div class="seg-control three" style="margin-top:8px;">
             <button class="seg-btn" id="invertXBtn" type="button">INV X: OFF</button>
             <button class="seg-btn" id="invertYBtn" type="button">INV Y: OFF</button>
             <button class="seg-btn" id="swapXYBtn" type="button">SWAP: OFF</button>
@@ -395,8 +405,8 @@
         </div>
 
         <div class="sheet-section">
-          <span class="sheet-label">SECURITY · PC SERVER</span>
-          <button class="danger-btn" id="quitServerBtn" type="button">⏻ QUIT &amp; STOP PC SERVER</button>
+          <span class="sheet-label">THIS PHONE · DISCONNECT</span>
+          <button class="danger-btn" id="quitClientBtn" type="button">⏻ QUIT &amp; DISCONNECT PHONE</button>
         </div>
       </div>
 
@@ -415,6 +425,7 @@
         Click <strong>✓ ALLOW</strong> on your laptop to unlock cursor movement, hovering, and all settings for this phone.
       </p>
       <div class="approval-status-pill" id="gateStatusPill">● CONNECTING TO PC...</div>
+      <button class="gate-reconnect-btn" id="gateReconnectBtn" type="button">↻ RECONNECT (NEEDS PC ACCEPT)</button>
     </div>
   </div>
 

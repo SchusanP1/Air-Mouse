@@ -562,6 +562,20 @@ class AirMouseServer(QObject):
             self._emit_clients_snapshot()
             return
 
+        if mtype == "client_quit":
+            # Phone chose Quit: forget/revoke this device so reconnecting requires PC Accept again (PC server stays running!)
+            if sess.device_id:
+                self._revoked_device_ids.add(sess.device_id)
+            sess.approved = False
+            try:
+                await sess.ws.send_str(json.dumps({"type": "client_quit_ack"}))
+                await sess.ws.close(code=1000, message=b"Client quit")
+            except Exception:
+                pass
+            self.activity_event.emit(f"Phone #{sess.device_num} ({sess.device_name}) quit & disconnected")
+            self._emit_clients_snapshot()
+            return
+
         # Block ALL control packets until approved by PC!
         if not sess.approved:
             return
@@ -697,5 +711,13 @@ class AirMouseServer(QObject):
             return
 
         if mtype == "quit_server":
-            self.remote_quit_requested.emit()
+            # Phones cannot stop the PC server; treat legacy quit_server as disconnecting only this phone.
+            if sess.device_id:
+                self._revoked_device_ids.add(sess.device_id)
+            sess.approved = False
+            try:
+                await sess.ws.close(code=1000, message=b"Client quit")
+            except Exception:
+                pass
+            self._emit_clients_snapshot()
             return

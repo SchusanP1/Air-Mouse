@@ -16,8 +16,13 @@
 
   const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  document.documentElement.dataset.platform = isIOS ? "ios" : (isAndroid ? "android" : "other");
 
-  // ---------- Block Browser Double-Tap / Triple-Tap / Pinch Zoom ----------
+  // ---------- Block Browser Double-Tap / Triple-Tap / Pinch Zoom / Android Context Menu ----------
+  window.addEventListener("contextmenu", (e) => {
+    if (!e.target.closest("input, textarea")) e.preventDefault();
+  });
   document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
   document.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false });
   document.addEventListener("gestureend", (e) => e.preventDefault(), { passive: false });
@@ -124,6 +129,12 @@
 
     gyroActive: false,
     gyroPermissionGranted: false,
+    gyroMode: readPref("airmouse_gyromode", "auto"), // "auto" | "android" | "ios"
+    calibrating: false,
+    calSamples: [],
+    biasWx: parseFloat(readPref("airmouse_bias_x", "0")) || 0,
+    biasWy: parseFloat(readPref("airmouse_bias_y", "0")) || 0,
+    biasWz: parseFloat(readPref("airmouse_bias_z", "0")) || 0,
     sensitivity: parseFloat(readPref("airmouse_sens", "1.0")),
     invertX: readPref("airmouse_invx", "0") === "1",
     invertY: readPref("airmouse_invy", "0") === "1",
@@ -152,6 +163,7 @@
     spotEraserActive: false,
     triggerPressed: false,
     joyActive: false,
+    padCenterLocked: false,
     joyDrawOnPress: readPref("airmouse_joydraw", "1") !== "0",
     joyNx: 0,
     joyNy: 0,
@@ -198,6 +210,7 @@
     gateTitle: document.getElementById("gateTitle"),
     gateDesc: document.getElementById("gateDesc"),
     gateStatusPill: document.getElementById("gateStatusPill"),
+    gateReconnectBtn: document.getElementById("gateReconnectBtn"),
     gyroToggleBtn: document.getElementById("gyroToggleBtn"),
     gyroBtnText: document.getElementById("gyroBtnText"),
     gyroBanner: document.getElementById("gyroBanner"),
@@ -205,6 +218,7 @@
     allowClickTopText: document.getElementById("allowClickTopText"),
     approvalBanner: document.getElementById("approvalBanner"),
     approvalBannerText: document.getElementById("approvalBannerText"),
+    calibrateTopBtn: document.getElementById("calibrateTopBtn"),
     oneHandBtn: document.getElementById("oneHandBtn"),
     fullscreenBtn: document.getElementById("fullscreenBtn"),
     keyboardBtn: document.getElementById("keyboardBtn"),
@@ -247,6 +261,11 @@
     triggerToolPill: document.getElementById("triggerToolPill"),
 
     btnExtra1: document.getElementById("btnExtra1"),
+    recenterIcon: document.getElementById("recenterIcon"),
+    recenterWord: document.getElementById("recenterWord"),
+    recenterSlash: document.getElementById("recenterSlash"),
+    scrollWord: document.getElementById("scrollWord"),
+    recenterSub: document.getElementById("recenterSub"),
     btnExtra2: document.getElementById("btnExtra2"),
 
     penSheetBackdrop: document.getElementById("penSheetBackdrop"),
@@ -261,6 +280,7 @@
     closeSettingsBottomBtn: document.getElementById("closeSettingsBottomBtn"),
     sensSlider: document.getElementById("sensSlider"),
     sensVal: document.getElementById("sensVal"),
+    settingsCalibrateBtn: document.getElementById("settingsCalibrateBtn"),
     invertXBtn: document.getElementById("invertXBtn"),
     invertYBtn: document.getElementById("invertYBtn"),
     swapXYBtn: document.getElementById("swapXYBtn"),
@@ -270,7 +290,7 @@
     saveSettingsBtn: document.getElementById("saveSettingsBtn"),
     autoFsBtn: document.getElementById("autoFsBtn"),
     settingsFsNowBtn: document.getElementById("settingsFsNowBtn"),
-    quitServerBtn: document.getElementById("quitServerBtn"),
+    quitClientBtn: document.getElementById("quitClientBtn"),
 
     toast: document.getElementById("toast"),
     iosHapticLabel: document.getElementById("iosHapticLabel"),
@@ -317,6 +337,10 @@
     return {
       deviceName: state.deviceName,
       theme: state.theme,
+      gyroMode: state.gyroMode,
+      biasWx: state.biasWx,
+      biasWy: state.biasWy,
+      biasWz: state.biasWz,
       sensitivity: state.sensitivity,
       invertX: state.invertX,
       invertY: state.invertY,
@@ -337,6 +361,10 @@
   function persistLocalProfile() {
     writePref("airmouse_device_name", state.deviceName);
     writePref("airmouse_theme", state.theme);
+    writePref("airmouse_gyromode", state.gyroMode);
+    writePref("airmouse_bias_x", state.biasWx.toFixed(4));
+    writePref("airmouse_bias_y", state.biasWy.toFixed(4));
+    writePref("airmouse_bias_z", state.biasWz.toFixed(4));
     writePref("airmouse_sens", state.sensitivity);
     writePref("airmouse_invx", state.invertX ? "1" : "0");
     writePref("airmouse_invy", state.invertY ? "1" : "0");
@@ -374,6 +402,10 @@
     if (!p || typeof p !== "object") return;
     if (typeof p.deviceName === "string" && p.deviceName.trim()) state.deviceName = p.deviceName.trim().slice(0, 28);
     if (typeof p.theme === "string") applyTheme(p.theme);
+    if (typeof p.gyroMode === "string" && ["auto", "android", "ios"].includes(p.gyroMode)) state.gyroMode = p.gyroMode;
+    if (typeof p.biasWx === "number") state.biasWx = p.biasWx;
+    if (typeof p.biasWy === "number") state.biasWy = p.biasWy;
+    if (typeof p.biasWz === "number") state.biasWz = p.biasWz;
     if (typeof p.sensitivity === "number") state.sensitivity = p.sensitivity;
     if (typeof p.invertX === "boolean") state.invertX = p.invertX;
     if (typeof p.invertY === "boolean") state.invertY = p.invertY;
@@ -899,17 +931,33 @@
     }
   }
 
-  function showLockGate(title, desc, statusText, isDenied = false) {
+  function showLockGate(title, desc, statusText, isDenied = false, showReconnect = false) {
     el.gateTitle.textContent = title;
     el.gateDesc.innerHTML = desc;
     el.gateStatusPill.textContent = statusText;
     el.gateStatusPill.classList.toggle("denied", !!isDenied);
+    el.gateReconnectBtn.classList.toggle("show", !!showReconnect);
     el.approvalGate.classList.add("show");
   }
 
   function hideLockGate() {
+    el.gateReconnectBtn.classList.remove("show");
     el.approvalGate.classList.remove("show");
   }
+
+  el.gateReconnectBtn.addEventListener("click", () => {
+    haptic(14, true);
+    state.kicked = false;
+    state.serverStopped = false;
+    showLockGate(
+      "RECONNECTING...",
+      "Click <strong>✓ ACCEPT</strong> under Generate New QR on your laptop to connect again.",
+      "⏳ REQUESTING PC APPROVAL",
+      false,
+      false
+    );
+    connectWS();
+  });
 
   let lastFrameTime = performance.now();
   let lastAutoScrollHapticTs = 0;
@@ -1040,28 +1088,33 @@
         } else if (msg.type === "pending_approval") {
           state.approved = false;
           setDeviceNumber(msg.deviceNumber);
-          el.connLabel.textContent = "AWAITING ALLOW";
+          el.connLabel.textContent = "AWAITING ACCEPT";
           showLockGate(
             `DEVICE #${msg.deviceNumber || "-"} LOCKED`,
-            "Click <strong>✓ ALLOW</strong> on your laptop to unlock cursor movement, hovering, and all settings.",
-            "⏳ WAITING FOR PC TO CLICK ALLOW",
+            "Click <strong>✓ ACCEPT</strong> on the left side under <strong>Generate New QR</strong> on your laptop.",
+            "⏳ WAITING FOR PC TO CLICK ACCEPT",
+            false,
             false
           );
-        } else if (msg.type === "kicked" || msg.type === "denied") {
+        } else if (msg.type === "kicked" || msg.type === "denied" || msg.type === "client_quit_ack") {
           state.kicked = true;
           state.approved = false;
           state.connected = false;
           clearInterval(pingTimer);
           clearTimeout(reconnectTimer);
           el.connDot.className = "status-dot error";
-          el.connLabel.textContent = msg.type === "denied" ? "DENIED BY PC" : "REMOVED BY PC";
+          const isSelfQuit = msg.type === "client_quit_ack";
+          el.connLabel.textContent = isSelfQuit ? "DISCONNECTED" : (msg.type === "denied" ? "DECLINED BY PC" : "REMOVED BY PC");
           showLockGate(
-            msg.type === "denied" ? "CONNECTION DENIED" : "REMOVED BY PC",
-            msg.reason || "Scan the QR code again and click ALLOW on your PC to reconnect.",
-            "✕ ACCESS LOCKED",
+            isSelfQuit ? "PHONE DISCONNECTED" : (msg.type === "denied" ? "CONNECTION DECLINED" : "REMOVED BY PC"),
+            isSelfQuit
+              ? "This phone has been forgotten. You can close this browser tab — reconnecting will require clicking <strong>✓ ACCEPT</strong> on your PC."
+              : (msg.reason || "Reconnect or scan the QR code and click ACCEPT on your PC."),
+            isSelfQuit ? "✓ SAFELY DISCONNECTED" : "✕ ACCESS LOCKED",
+            !isSelfQuit,
             true
           );
-          haptic(24, true);
+          haptic(20, true);
         } else if (msg.type === "profile_data" && msg.profile) {
           applyIncomingProfile(msg.profile);
         } else if (msg.type === "profile_saved") {
@@ -1155,12 +1208,20 @@
       el.triggerDot.style.background = state.penColor;
       el.triggerDot.style.boxShadow = `0 0 16px ${state.penColor}`;
       if (state.penTool === "laser") {
-        el.triggerTitle.textContent = state.triggerPressed ? "LASER ACTIVE ●" : "SLIDE FOR LASER";
-        el.triggerSub.textContent = "Instant 1:1 hand movement · Works with Gyro too";
+        el.triggerTitle.textContent = state.triggerPressed
+          ? (state.padCenterLocked ? "GYRO LASER ACTIVE ●" : "PAD LASER ACTIVE ●")
+          : "HOLD CENTER · OR SLIDE";
+        el.triggerSub.textContent = state.padCenterLocked
+          ? "Snapped at center · Move phone to aim laser"
+          : "Hold center for Gyro laser · Slide wide for Pad";
         el.triggerToolPill.textContent = "LASER POINTER";
       } else {
-        el.triggerTitle.textContent = state.triggerPressed ? "WRITING ●" : "SLIDE & DRAW FAST";
-        el.triggerSub.textContent = "Instant 1:1 hand movement · Works with Gyro too";
+        el.triggerTitle.textContent = state.triggerPressed
+          ? (state.padCenterLocked ? "GYRO DRAWING ●" : "PAD DRAWING ●")
+          : "HOLD CENTER · OR SLIDE";
+        el.triggerSub.textContent = state.padCenterLocked
+          ? "Snapped at center · Move phone with Gyro to draw"
+          : "Hold center for Gyro draw · Slide wide for Pad draw";
         el.triggerToolPill.textContent = `${toolNames[state.penTool]} · ${state.penWidth}PX`;
       }
     }
@@ -1168,6 +1229,7 @@
     el.joyModePill.textContent = state.joyDrawOnPress ? "DRAW PAD" : "MOVE PAD";
     el.joyModePill.classList.toggle("cursor-only", !state.joyDrawOnPress);
     el.btnDrawTrigger.classList.toggle("drawing", state.triggerPressed);
+    el.btnDrawTrigger.classList.toggle("center-locked", state.padCenterLocked);
     el.btnDrawTrigger.classList.toggle("moving-only", state.joyActive && !state.triggerPressed);
 
     document.querySelectorAll("#toolGrid .tool-chip").forEach((c) => {
@@ -1181,18 +1243,24 @@
     syncToolConfigToPC();
   }
 
-  // ---------- Portrait-First Gyroscope Air Mouse Engine ----------
-  async function enableGyro() {
+  // ---------- Portrait-First Gyroscope Air Mouse Engine (iOS WebKit + Android W3C) ----------
+  function useAndroidW3CMapping() {
+    if (state.gyroMode === "android") return true;
+    if (state.gyroMode === "ios") return false;
+    return !isIOS; // Auto: Chrome/Android follows W3C (alpha=Z, beta=X, gamma=Y); iOS Safari follows WebKit (alpha=X, beta=Y, gamma=Z)
+  }
+
+  async function enableGyro(silent = false) {
     requestWakeLock();
     if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
       try {
         const res = await DeviceMotionEvent.requestPermission();
-        if (res !== "granted") { showToast("GYRO PERMISSION DENIED"); return; }
+        if (res !== "granted") { if (!silent) showToast("GYRO PERMISSION DENIED"); return; }
         if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
           try { await DeviceOrientationEvent.requestPermission(); } catch (_) {}
         }
       } catch (_) {
-        showToast("OPEN OVER HTTPS FOR GYRO");
+        if (!silent) showToast("OPEN OVER HTTPS FOR GYRO");
         return;
       }
     }
@@ -1208,12 +1276,69 @@
     el.gyroBanner.classList.add("hidden");
     el.gyroToggleBtn.classList.add("active");
     el.gyroBtnText.textContent = "ON";
-    haptic(18);
-    showToast("GYRO ACTIVE · HOLD UPRIGHT");
+    if (!silent) {
+      haptic(18);
+      showToast(isAndroid ? "ANDROID GYRO ACTIVE ✓" : "GYRO ACTIVE · READY");
+    }
   }
 
+  // Real 0.7s Zero-Drift Gyro Calibration + Recenter (Works on iOS & Android!)
+  let calTimer = null;
+  async function startCalibration() {
+    if (!state.gyroPermissionGranted) {
+      await enableGyro(true);
+    }
+    if (!state.gyroActive) {
+      state.gyroActive = true;
+      el.gyroToggleBtn.classList.add("active");
+      el.gyroBtnText.textContent = "ON";
+    }
+    state.calibrating = true;
+    state.calSamples = [];
+    state.emaYaw = 0;
+    state.emaPitch = 0;
+    state.pendingDx = 0;
+    state.pendingDy = 0;
+    state.lastOrientAlpha = null;
+    state.lastOrientBeta = null;
+    el.calibrateTopBtn.classList.add("calibrating");
+    el.settingsCalibrateBtn.textContent = "⊕ CALIBRATING — HOLD STILL...";
+    haptic(16, true);
+    showToast("HOLD PHONE STILL — CALIBRATING...");
+
+    clearTimeout(calTimer);
+    calTimer = setTimeout(() => {
+      state.calibrating = false;
+      el.calibrateTopBtn.classList.remove("calibrating");
+      el.settingsCalibrateBtn.textContent = "⊕ CALIBRATE GYRO (HOLD STILL 1s)";
+      if (state.calSamples.length >= 4) {
+        let sx = 0, sy = 0, sz = 0;
+        for (const s of state.calSamples) { sx += s[0]; sy += s[1]; sz += s[2]; }
+        const n = state.calSamples.length;
+        state.biasWx = sx / n;
+        state.biasWy = sy / n;
+        state.biasWz = sz / n;
+      } else {
+        state.biasWx = 0;
+        state.biasWy = 0;
+        state.biasWz = 0;
+      }
+      state.calSamples = [];
+      sendJson({ type: "recenter" });
+      scheduleSaveProfileToServer();
+      haptic([14, 30, 14], true);
+      showToast("GYRO CALIBRATED ✓ · ZERO DRIFT");
+    }, 700);
+  }
+
+  el.calibrateTopBtn.addEventListener("click", () => startCalibration());
+  el.settingsCalibrateBtn.addEventListener("click", () => {
+    el.settingsBackdrop.classList.remove("open");
+    startCalibration();
+  });
+
   function toggleGyro() {
-    if (!state.gyroPermissionGranted) { enableGyro(); return; }
+    if (!state.gyroPermissionGranted) { enableGyro(false); return; }
     state.gyroActive = !state.gyroActive;
     state.lastMotionTime = 0;
     state.pendingDx = 0;
@@ -1225,16 +1350,12 @@
     showToast(state.gyroActive ? "GYRO RESUMED" : "GYRO PAUSED");
   }
 
-  el.gyroBanner.addEventListener("click", enableGyro);
+  el.gyroBanner.addEventListener("click", () => enableGyro(false));
   el.gyroToggleBtn.addEventListener("click", toggleGyro);
 
+  // Android / Non-iOS: auto-attach motion sensors immediately without needing to shake first!
   if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission !== "function") {
-    window.addEventListener("devicemotion", function probe(e) {
-      if (e.rotationRate && (e.rotationRate.alpha || e.rotationRate.beta || e.rotationRate.gamma)) {
-        window.removeEventListener("devicemotion", probe);
-        enableGyro();
-      }
-    }, { passive: true });
+    enableGyro(true);
   }
 
   function onDeviceMotion(e) {
@@ -1268,7 +1389,7 @@
       }
     }
 
-    // When holding RECENTER, flushLoop handles continuous angle-locked tilt scrolling smoothly at 60fps!
+    // When holding RECENTER/SCROLL, flushLoop handles continuous angle-locked tilt scrolling smoothly at 60fps!
     if (state.scrollHolding) return;
     if (!state.gyroActive) return;
 
@@ -1279,14 +1400,27 @@
     if (a === 0 && b === 0 && g === 0) return;
     state.receivedRotationRate = true;
 
+    // Platform-normalized (X=pitch, Y=roll, Z=yaw) angular rates in deg/s:
+    //   - Android Chrome (W3C spec): alpha = Z (yaw), beta = X (pitch), gamma = Y (roll)
+    //   - iOS Safari (WebKit):       alpha = X (pitch), beta = Y (roll), gamma = Z (yaw)
+    const androidW3C = useAndroidW3CMapping();
+    const rawWx = androidW3C ? b : a;
+    const rawWy = androidW3C ? g : b;
+    const rawWz = androidW3C ? a : g;
+
+    if (state.calibrating) {
+      state.calSamples.push([rawWx, rawWy, rawWz]);
+      return;
+    }
+
     const now = performance.now();
     const dt = state.lastMotionTime ? Math.min(0.05, Math.max(0.004, (now - state.lastMotionTime) / 1000)) : 0.016;
     state.lastMotionTime = now;
 
-    // Unified (X, Y, Z) portrait hardware axes for BOTH iPhone Safari & Android Chrome
-    const wx = a;
-    const wy = b;
-    const wz = g;
+    // Subtract calibrated zero-rate resting bias (eliminates Android/iOS gyro drift!)
+    const wx = rawWx - state.biasWx;
+    const wy = rawWy - state.biasWy;
+    const wz = rawWz - state.biasWz;
 
     // Full 3D gravity-projected orthonormal basis (works Flat, 45° Remote, Vertically Straight 90°, AND Landscape!)
     let yawRate = wz;
@@ -1319,8 +1453,8 @@
 
     if (state.swapXY) { const tmp = yawRate; yawRate = pitchRate; pitchRate = tmp; }
 
-    // Suppress gyro micro-shake while user is actively sliding their finger on the Draw Pad!
-    if (state.joyActive && (now - state.padLastMoveTs) < 220) {
+    // Suppress gyro micro-shake ONLY when user has broken free from center and is actively sliding on Draw Pad!
+    if (state.joyActive && !state.padCenterLocked && (now - state.padLastMoveTs) < 220) {
       state.emaYaw *= 0.5;
       state.emaPitch *= 0.5;
       return;
@@ -1366,9 +1500,12 @@
     state.pendingDy += (state.invertY ? 1 : -1) * dBeta * gain;
   }
 
-  // ---------- ULTRA-FAST DIRECT 1:1 HAND-TRACKING WHITEBOARD PAD ----------
+  // ---------- CENTER-SNAP GYRO TRIGGER + DIRECT 1:1 WHITEBOARD DRAW PAD ----------
   let triggerPointerId = null;
+  let padStartX = 0, padStartY = 0;
   let padLastX = 0, padLastY = 0;
+  let padStartedCenter = false;
+  let padBrokenFree = false;
   let arenaCenterX = 0, arenaCenterY = 0, arenaHalfW = 100, arenaHalfH = 55;
 
   function setKnobOffset(px, py, spring) {
@@ -1398,7 +1535,7 @@
     state.joyDrawOnPress = !state.joyDrawOnPress;
     if (!state.joyDrawOnPress && state.triggerPressed) endPenPress();
     updateToolUI();
-    showToast(state.joyDrawOnPress ? "DRAW PAD: PRESS & MOVE DRAWS" : "MOVE PAD: FAST CURSOR ONLY");
+    showToast(state.joyDrawOnPress ? "DRAW PAD: HOLD CENTER FOR GYRO · SLIDE FOR PAD" : "MOVE PAD: FAST CURSOR ONLY");
   });
 
   el.btnDrawTrigger.addEventListener("pointerdown", (e) => {
@@ -1423,17 +1560,32 @@
     arenaHalfW = Math.max(30, (arenaRect.width - knobRect.width) * 0.5);
     arenaHalfH = Math.max(22, (arenaRect.height - knobRect.height) * 0.5);
 
+    padStartX = e.clientX;
+    padStartY = e.clientY;
     padLastX = e.clientX;
     padLastY = e.clientY;
     state.emaPadDx = 0;
     state.emaPadDy = 0;
     state.joyActive = true;
 
-    const visX = Math.max(-arenaHalfW, Math.min(arenaHalfW, e.clientX - arenaCenterX));
-    const visY = Math.max(-arenaHalfH, Math.min(arenaHalfH, e.clientY - arenaCenterY));
-    state.joyNx = visX / arenaHalfW;
-    state.joyNy = visY / arenaHalfH;
-    setKnobOffset(visX, visY, false);
+    // Check if finger pressed inside the Center Snap Zone -> lock strictly at (0,0) for zero-jitter Gyro drawing!
+    const distFromCenter = Math.hypot(e.clientX - arenaCenterX, e.clientY - arenaCenterY);
+    const centerSnapRadius = Math.max(46, Math.min(arenaHalfW, arenaHalfH) * 0.56);
+    padStartedCenter = distFromCenter <= centerSnapRadius;
+    padBrokenFree = false;
+    state.padCenterLocked = padStartedCenter;
+
+    if (padStartedCenter) {
+      state.joyNx = 0;
+      state.joyNy = 0;
+      setKnobOffset(0, 0, false);
+    } else {
+      const visX = Math.max(-arenaHalfW, Math.min(arenaHalfW, e.clientX - arenaCenterX));
+      const visY = Math.max(-arenaHalfH, Math.min(arenaHalfH, e.clientY - arenaCenterY));
+      state.joyNx = visX / arenaHalfW;
+      state.joyNy = visY / arenaHalfH;
+      setKnobOffset(visX, visY, false);
+    }
 
     if (state.kbdMoving) {
       haptic(10);
@@ -1451,6 +1603,31 @@
     e.preventDefault();
 
     const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [e];
+    const latest = events[events.length - 1] || e;
+
+    // Center-Snap Deadzone: slight finger pressure/movement NEVER nudges the cursor or blocks Gyro!
+    // User must intentionally slide out past the snap threshold to switch into Direct Pad Drawing.
+    if (!padBrokenFree) {
+      const dragDist = Math.hypot(latest.clientX - padStartX, latest.clientY - padStartY);
+      const breakFreeThreshold = padStartedCenter ? 26 : 10;
+      if (dragDist < breakFreeThreshold) {
+        if (padStartedCenter) {
+          state.joyNx = 0;
+          state.joyNy = 0;
+          setKnobOffset(0, 0, false);
+        }
+        return;
+      }
+      // Broke free cleanly into Pad Drawing Mode — reset origin so cursor doesn't jump!
+      padBrokenFree = true;
+      state.padCenterLocked = false;
+      padLastX = latest.clientX;
+      padLastY = latest.clientY;
+      haptic(8);
+      updateToolUI();
+      return;
+    }
+
     let totalDx = 0;
     let totalDy = 0;
     let lastClientX = padLastX;
@@ -1498,6 +1675,9 @@
     if (e.pointerId !== triggerPointerId) return;
     triggerPointerId = null;
     state.joyActive = false;
+    state.padCenterLocked = false;
+    padStartedCenter = false;
+    padBrokenFree = false;
     state.joyNx = 0;
     state.joyNy = 0;
     state.emaPadDx = 0;
@@ -1633,11 +1813,41 @@
     },
   });
 
-  // ---------- EXTRA BUTTON 1: RECENTER (Double-Tap ONLY) / ANGLE-LOCKED TILT & TOUCH SCROLL (Hold) ----------
+  // ---------- EXTRA BUTTON 1: RECENTER / SCROLL (Double-Tap glows RECENTER · Hold renames to SCROLL) ----------
   let recPointerId = null;
   let recHoldTimer = null;
+  let recGlowTimer = null;
   let recLastTapTs = 0;
   let recStartX = 0, recStartY = 0;
+
+  function setRecenterButtonMode(mode) {
+    if (mode === "scroll") {
+      el.btnExtra1.classList.add("scroll-active");
+      el.btnExtra1.classList.remove("recenter-glow");
+      el.recenterIcon.textContent = "↕";
+      el.recenterWord.style.display = "none";
+      el.recenterSlash.style.display = "none";
+      el.scrollWord.style.display = "inline";
+      el.scrollWord.textContent = "SCROLL";
+      el.recenterSub.textContent = "TILT PHONE OR SLIDE ↕ ↔";
+    } else {
+      el.btnExtra1.classList.remove("scroll-active");
+      el.recenterIcon.textContent = "◎";
+      el.recenterWord.style.display = "inline";
+      el.recenterSlash.style.display = "inline";
+      el.scrollWord.style.display = "inline";
+      el.scrollWord.textContent = "SCROLL";
+      el.recenterSub.textContent = "2× TAP · HOLD SCROLL";
+    }
+  }
+
+  function triggerRecenterGlow() {
+    clearTimeout(recGlowTimer);
+    el.btnExtra1.classList.add("recenter-glow");
+    recGlowTimer = setTimeout(() => {
+      el.btnExtra1.classList.remove("recenter-glow");
+    }, 750);
+  }
 
   function activateRecenterScroll() {
     if (state.scrollHolding) return;
@@ -1650,8 +1860,9 @@
     state.scrollBasePitch = state.curPitchDeg;
     state.scrollBaseRoll = state.curRollDeg;
     el.btnExtra1.classList.add("active");
+    setRecenterButtonMode("scroll");
     haptic(22, true);
-    showToast("TILT-SCROLL LOCKED · TILT OR SLIDE ↕ ↔");
+    showToast("SCROLL ACTIVE · TILT OR SLIDE ↕ ↔");
   }
 
   el.btnExtra1.addEventListener("pointerdown", (e) => {
@@ -1701,6 +1912,7 @@
       state.scrollAccumY = 0;
       state.scrollTouchVelX = 0;
       state.scrollTouchVelY = 0;
+      setRecenterButtonMode("idle");
       haptic(14, true); // Crisp release haptic so user feels auto-scroll stop!
       return;
     }
@@ -1708,16 +1920,17 @@
     if (!cancelled) {
       const now = performance.now();
       if (now - recLastTapTs < 360) {
-        // Double-tap (tap-tap) ONLY recenters the cursor!
+        // Double-tap (tap-tap) ONLY recenters the cursor & glows RECENTER!
         recLastTapTs = 0;
         sendJson({ type: "recenter" });
         state.lastOrientAlpha = null;
         state.lastOrientBeta = null;
+        triggerRecenterGlow();
         haptic([12, 26, 12], true);
-        showToast("POINTER RECENTERED");
+        showToast("RECENTERED ✓");
       } else {
         recLastTapTs = now;
-        showToast("TAP AGAIN TO RECENTER · HOLD TO SCROLL");
+        showToast("DOUBLE-TAP TO RECENTER · HOLD FOR SCROLL");
       }
     }
   };
@@ -1776,6 +1989,9 @@
     el.invertYBtn.classList.toggle("active", state.invertY);
     el.swapXYBtn.textContent = `SWAP: ${state.swapXY ? "ON" : "OFF"}`;
     el.swapXYBtn.classList.toggle("active", state.swapXY);
+    document.querySelectorAll("[data-gyro-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.gyroMode === state.gyroMode);
+    });
     el.phoneNameInput.value = state.deviceName;
     updateAllowClickingUI();
     syncBackdropButtons();
@@ -1819,6 +2035,19 @@
     scheduleSaveProfileToServer();
   });
 
+  document.querySelectorAll("[data-gyro-mode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      haptic(10);
+      state.gyroMode = b.dataset.gyroMode || "auto";
+      syncSettingsUI();
+      scheduleSaveProfileToServer();
+      const label = state.gyroMode === "auto"
+        ? (isIOS ? "AUTO (iOS WEBKIT)" : "AUTO (ANDROID W3C)")
+        : state.gyroMode.toUpperCase();
+      showToast(`GYRO MODE: ${label}`);
+    });
+  });
+
   document.querySelectorAll("[data-backdrop]").forEach((b) => {
     b.addEventListener("click", () => {
       haptic(10);
@@ -1829,24 +2058,26 @@
     });
   });
 
-  let quitConfirmArmed = false, quitConfirmTimer = null;
-  el.quitServerBtn.addEventListener("click", () => {
-    haptic(20);
-    if (!quitConfirmArmed) {
-      quitConfirmArmed = true;
-      el.quitServerBtn.textContent = "TAP AGAIN TO STOP PC SERVER";
-      clearTimeout(quitConfirmTimer);
-      quitConfirmTimer = setTimeout(() => {
-        quitConfirmArmed = false;
-        el.quitServerBtn.textContent = "⏻ QUIT & STOP PC SERVER";
-      }, 3000);
-      return;
-    }
-    quitConfirmArmed = false;
-    state.serverStopped = true;
-    sendJson({ type: "quit_server" });
+  // Phone-only Quit: forgets/disconnects ONLY this phone (PC server stays running, reconnecting requires PC Accept!)
+  el.quitClientBtn.addEventListener("click", () => {
+    haptic(18, true);
+    state.kicked = true;
+    state.approved = false;
+    state.gyroActive = false;
+    if (state.triggerPressed) endPenPress();
+    el.gyroToggleBtn.classList.remove("active");
+    el.gyroBtnText.textContent = "OFF";
+    sendJson({ type: "client_quit" });
     el.settingsBackdrop.classList.remove("open");
-    showToast("STOPPING PC SERVER...");
+    showLockGate(
+      "PHONE DISCONNECTED",
+      "This phone has been forgotten. You can close this browser tab — reconnecting will require clicking <strong>✓ ACCEPT</strong> on your PC.",
+      "✓ SAFELY DISCONNECTED",
+      false,
+      true
+    );
+    // Attempt to close the tab if allowed by the mobile browser
+    setTimeout(() => { try { window.close(); } catch (_) {} }, 180);
   });
 
   // ---------- Init ----------

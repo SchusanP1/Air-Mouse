@@ -70,6 +70,9 @@ QScrollArea#DevicesScroll {
     border: 1px solid #24242E;
     border-radius: 12px;
 }
+QWidget#DevicesInner {
+    background: transparent;
+}
 QScrollBar:vertical {
     background: #121218;
     width: 7px;
@@ -167,16 +170,16 @@ QPushButton#AllowBtn {
     background-color: #30D158;
     border-color: #30D158;
     color: #08080A;
-    padding: 4px 10px;
-    font-size: 9.5px;
+    padding: 5px 8px;
+    font-size: 9px;
     border-radius: 8px;
 }
 QPushButton#DenyBtn {
     background-color: #D71921;
     border-color: #D71921;
     color: #FFFFFF;
-    padding: 4px 10px;
-    font-size: 9.5px;
+    padding: 5px 8px;
+    font-size: 9px;
     border-radius: 8px;
 }
 QPushButton#ToggleOn {
@@ -256,8 +259,8 @@ class DashboardWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("AIR MOUSE — PC Companion")
-        self.setMinimumSize(880, 660)
-        self.resize(910, 690)
+        self.setMinimumSize(920, 700)
+        self.resize(960, 735)
         self.setStyleSheet(NOTHING_QSS)
 
         self._icon = _make_app_icon()
@@ -435,19 +438,19 @@ class DashboardWindow(QMainWindow):
         regen_btn.clicked.connect(self._confirm_regenerate_qr)
         left_l.addWidget(regen_btn)
 
-        # Scrollable Devices List RIGHT BELOW Generate New QR (ZERO overlap!)
-        dev_hdr = QLabel("DEVICES (PENDING & CONNECTED)")
+        # Scrollable Devices List RIGHT BELOW Generate New QR (Inline Accept/Decline + Horizontal Bar + Connected!)
+        dev_hdr = QLabel("DEVICES")
         dev_hdr.setObjectName("SectionTag")
         left_l.addWidget(dev_hdr)
 
         self._devices_scroll = QScrollArea()
         self._devices_scroll.setObjectName("DevicesScroll")
         self._devices_scroll.setWidgetResizable(True)
-        self._devices_scroll.setMinimumHeight(110)
+        self._devices_scroll.setMinimumHeight(148)
         self._devices_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._devices_container = QWidget()
-        self._devices_container.setStyleSheet("background: transparent;")
+        self._devices_container.setObjectName("DevicesInner")
         self._devices_layout = QVBoxLayout(self._devices_container)
         self._devices_layout.setContentsMargins(8, 8, 8, 8)
         self._devices_layout.setSpacing(7)
@@ -455,7 +458,7 @@ class DashboardWindow(QMainWindow):
         self._devices_scroll.setWidget(self._devices_container)
         left_l.addWidget(self._devices_scroll, 1)
 
-        cols.addWidget(left_card, 12)
+        cols.addWidget(left_card, 13)
 
         # ==================== RIGHT COLUMN: DESKTOP CONTROLS ====================
         right_card = QFrame()
@@ -538,7 +541,7 @@ class DashboardWindow(QMainWindow):
         right_l.addLayout(act_row)
 
         self._qr_footer_hint = QLabel(
-            "Every new phone requires clicking ✓ ALLOW in the Devices list before movement, hovering, or settings open."
+            "New phones appear on the left under Generate New QR with inline ✓ ACCEPT / ✕ DECLINE controls."
         )
         self._qr_footer_hint.setObjectName("HintLabel")
         self._qr_footer_hint.setWordWrap(True)
@@ -559,7 +562,7 @@ class DashboardWindow(QMainWindow):
         tray_btn.clicked.connect(self.hide)
         foot.addWidget(tray_btn, 1)
 
-        quit_btn = QPushButton("⏻ QUIT & STOP SERVER")
+        quit_btn = QPushButton("⏻ QUIT && STOP SERVER")
         quit_btn.setObjectName("PrimaryBtn")
         quit_btn.setToolTip("Stops the server, closes all ports, and exits so no one can connect via QR")
         quit_btn.clicked.connect(self._quit_app)
@@ -656,80 +659,118 @@ class DashboardWindow(QMainWindow):
         self._update_qr()
 
     def set_connected_devices(self, devices: List[Dict]) -> None:
-        """Render scrollable list of pending (ALLOW/DENY) & connected (#1, #2... REMOVE) devices."""
+        """Render scrollable left-side list: CONNECT NEW DEVICE (above horizontal bar) + CONNECTED DEVICES (below)."""
         while self._devices_layout.count():
             item = self._devices_layout.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
 
-        if not devices:
-            empty = QLabel("No devices yet — scan the QR code above.")
+        pending = [d for d in devices if not bool(d.get("approved", True))]
+        connected = [d for d in devices if bool(d.get("approved", True))]
+
+        if not pending and not connected:
+            empty = QLabel("No connected devices — scan the QR code above.")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setStyleSheet("color: #6E6E7C; font-family: Consolas, monospace; font-size: 10.5px; padding: 18px;")
+            empty.setStyleSheet("color: #6E6E7C; font-family: Consolas, monospace; font-size: 10.5px; padding: 22px;")
             self._devices_layout.addWidget(empty)
             self._devices_layout.addStretch()
             return
 
-        for d in devices:
+        def _make_device_row(d: Dict, is_approved: bool) -> QFrame:
             cid = str(d.get("conn_id", ""))
-            approved = bool(d.get("approved", True))
             num = d.get("device_num", 0)
             name = d.get("device_name") or d.get("label", "Phone")
             ip = d.get("peer_ip", "")
 
             row = QFrame()
-            row.setObjectName("DeviceRow" if approved else "DeviceRowPending")
+            row.setObjectName("DeviceRow" if is_approved else "DeviceRowPending")
             rl = QHBoxLayout(row)
-            rl.setContentsMargins(10, 7, 10, 7)
-            rl.setSpacing(8)
+            rl.setContentsMargins(9, 7, 9, 7)
+            rl.setSpacing(6)
 
             badge = QLabel(f"#{num}")
             badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            badge.setFixedSize(30, 24)
+            badge.setFixedSize(28, 24)
             badge.setStyleSheet(
-                "font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700; border-radius: 7px; "
-                + ("background: #D71921; color: #FFFFFF;" if approved else "background: #FFD60A; color: #08080A;")
+                "font-family: Consolas, monospace; font-size: 10px; font-weight: 700; border-radius: 7px; "
+                + ("background: #D71921; color: #FFFFFF;" if is_approved else "background: #FFD60A; color: #08080A;")
             )
             rl.addWidget(badge)
 
             info_col = QVBoxLayout()
             info_col.setSpacing(1)
-            lbl_name = QLabel(f"{name}")
-            lbl_name.setStyleSheet("font-family: Consolas, monospace; font-size: 11px; font-weight: 700; color: #FFFFFF;")
-            lbl_sub = QLabel(f"{ip} · {'ACTIVE' if approved else 'WAITING ALLOW'}")
+            short_name = name if len(name) <= 18 else (name[:17] + "…")
+            lbl_name = QLabel(short_name)
+            lbl_name.setToolTip(name)
+            lbl_name.setStyleSheet("font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700; color: #FFFFFF;")
+            lbl_sub = QLabel(f"{ip} · {'ACTIVE' if is_approved else 'PENDING'}")
             lbl_sub.setStyleSheet(
-                "font-family: Consolas, monospace; font-size: 9px; color: "
-                + ("#30D158;" if approved else "#FFD60A;")
+                "font-family: Consolas, monospace; font-size: 8.5px; color: "
+                + ("#30D158;" if is_approved else "#FFD60A;")
             )
             info_col.addWidget(lbl_name)
             info_col.addWidget(lbl_sub)
             rl.addLayout(info_col, 1)
 
-            if approved:
+            if is_approved:
                 rm_btn = QPushButton("✕ REMOVE")
                 rm_btn.setObjectName("DenyBtn")
                 rm_btn.clicked.connect(lambda _c=False, c=cid: self.request_kick_client.emit(c))
                 rl.addWidget(rm_btn)
             else:
-                allow_btn = QPushButton("✓ ALLOW")
+                allow_btn = QPushButton("✓ ACCEPT")
                 allow_btn.setObjectName("AllowBtn")
                 allow_btn.clicked.connect(lambda _c=False, c=cid: self.request_approve_client.emit(c))
                 rl.addWidget(allow_btn)
 
-                deny_btn = QPushButton("✕")
+                deny_btn = QPushButton("✕ DECLINE")
                 deny_btn.setObjectName("DenyBtn")
-                deny_btn.setFixedWidth(30)
                 deny_btn.clicked.connect(lambda _c=False, c=cid: self.request_deny_client.emit(c))
                 rl.addWidget(deny_btn)
 
-            self._devices_layout.addWidget(row)
+            return row
+
+        # --- TOP SECTION (when any new device arrives): CONNECT NEW DEVICE ---
+        if pending:
+            new_hdr = QLabel(f"CONNECT NEW DEVICE ({len(pending)})")
+            new_hdr.setStyleSheet(
+                "font-family: Consolas, monospace; font-size: 9.5px; font-weight: 700; "
+                "letter-spacing: 1.4px; color: #FFD60A; padding: 2px 2px 1px;"
+            )
+            self._devices_layout.addWidget(new_hdr)
+            for d in pending:
+                self._devices_layout.addWidget(_make_device_row(d, False))
+
+            # Crisp horizontal divider bar separating Connect New Device (above) & Connected Devices (below)
+            hbar = QFrame()
+            hbar.setFrameShape(QFrame.Shape.HLine)
+            hbar.setFixedHeight(2)
+            hbar.setStyleSheet("background-color: #2E2E3E; border: none; margin-top: 4px; margin-bottom: 4px;")
+            self._devices_layout.addWidget(hbar)
+
+        # --- BOTTOM SECTION: CONNECTED DEVICES ---
+        conn_hdr = QLabel(f"CONNECTED DEVICES ({len(connected)})")
+        conn_hdr.setStyleSheet(
+            "font-family: Consolas, monospace; font-size: 9.5px; font-weight: 700; "
+            "letter-spacing: 1.4px; color: #8A8A98; padding: 1px 2px;"
+        )
+        self._devices_layout.addWidget(conn_hdr)
+
+        if connected:
+            for d in connected:
+                self._devices_layout.addWidget(_make_device_row(d, True))
+        else:
+            none_lbl = QLabel("No connected devices yet.")
+            none_lbl.setStyleSheet("color: #6E6E7C; font-family: Consolas, monospace; font-size: 10px; padding: 4px 2px;")
+            self._devices_layout.addWidget(none_lbl)
 
         self._devices_layout.addStretch()
 
     def show_approval_request(self, conn_id: str, device_name: str, peer_ip: str) -> None:
-        # Raise dashboard cleanly so user sees the pending device card right below Generate New QR
-        self._restore_window()
+        # Never show an overlay/popup — pending device appears inline under Generate New QR.
+        if not self.isVisible() or self.isMinimized():
+            self._restore_window()
 
     def clear_approval_request(self, conn_id: str) -> None:
         pass

@@ -300,9 +300,20 @@ button, .app-shell, .viewport-bg {
 
 .topbar-row2 {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
+  grid-template-columns: 1.35fr repeat(5, 1fr);
+  gap: 5px;
   width: 100%;
+}
+
+.tool-pill-btn.cal-btn {
+  font-size: 8.5px;
+  letter-spacing: 0.5px;
+}
+.tool-pill-btn.cal-btn.calibrating {
+  border-color: #30D158;
+  background: rgba(48, 209, 88, 0.2);
+  color: #30D158;
+  box-shadow: 0 0 12px rgba(48, 209, 88, 0.4);
 }
 
 .pill-btn, .tool-pill-btn {
@@ -680,6 +691,27 @@ button, .app-shell, .viewport-bg {
 .joy-crosshair-h { width: 88%; height: 1px; }
 .joy-crosshair-v { height: 82%; width: 1px; }
 
+.joy-center-ring {
+  position: absolute;
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+  transition: border-color 0.14s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+.app-shell.one-hand .joy-center-ring { width: 54px; height: 54px; }
+.draw-trigger-btn.center-locked .joy-center-ring {
+  border-style: solid;
+  border-color: #30D158;
+  box-shadow: 0 0 18px rgba(48, 209, 88, 0.35), inset 0 0 12px rgba(48, 209, 88, 0.18);
+  transform: scale(1.06);
+}
+.draw-trigger-btn.center-locked .joy-knob {
+  border-color: #30D158;
+  box-shadow: 0 0 22px rgba(48, 209, 88, 0.45);
+}
+
 .joy-knob {
   position: relative;
   width: 54px;
@@ -728,9 +760,37 @@ button, .app-shell, .viewport-bg {
   transition: transform 0.1s, background 0.14s, border-color 0.14s;
 }
 .extra-btn.pressed, .extra-btn.active { transform: scale(0.965); background: var(--surface-press); border-color: var(--accent); }
+.extra-btn.recenter-glow {
+  border-color: #30D158 !important;
+  background: rgba(48, 209, 88, 0.16) !important;
+  box-shadow: 0 0 24px rgba(48, 209, 88, 0.5), inset 0 0 14px rgba(48, 209, 88, 0.22);
+}
+.extra-btn.recenter-glow .rec-word {
+  color: #30D158;
+  text-shadow: 0 0 14px rgba(48, 209, 88, 0.95);
+}
+.extra-btn.recenter-glow .extra-icon {
+  border-color: #30D158;
+  color: #30D158;
+  box-shadow: 0 0 12px rgba(48, 209, 88, 0.6);
+}
+.extra-btn.scroll-active {
+  border-color: #FFD60A !important;
+  background: rgba(255, 214, 10, 0.16) !important;
+  box-shadow: 0 0 22px rgba(255, 214, 10, 0.42), inset 0 0 14px rgba(255, 214, 10, 0.18);
+}
+.extra-btn.scroll-active .extra-title,
+.extra-btn.scroll-active .scr-word {
+  color: #FFD60A;
+  text-shadow: 0 0 12px rgba(255, 214, 10, 0.8);
+}
+.extra-btn.scroll-active .extra-icon {
+  border-color: #FFD60A;
+  color: #FFD60A;
+}
 .extra-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 10px; background: var(--surface-elev); border: 1px solid var(--border); font-size: 13px; flex-shrink: 0; }
 .extra-text { display: flex; flex-direction: column; min-width: 0; }
-.extra-title { font-family: var(--font-display); font-size: 11px; font-weight: 700; letter-spacing: 1.1px; }
+.extra-title { font-family: var(--font-display); font-size: 10.5px; font-weight: 700; letter-spacing: 0.9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .extra-sub { font-family: var(--font-display); font-size: 8px; letter-spacing: 0.6px; color: var(--text-dim); margin-top: 2px; }
 
 /* ---------- BOTTOM SHEETS ---------- */
@@ -820,6 +880,24 @@ button, .app-shell, .viewport-bg {
 .seg-btn.active { background: var(--text); color: #08080A; border-color: var(--text); }
 .danger-btn { width: 100%; padding: 12px 14px; border-radius: 14px; border: 1px solid #D71921; background: rgba(215, 25, 33, 0.18); color: #FF555D; font-family: var(--font-display); font-size: 11px; font-weight: 700; letter-spacing: 1.4px; cursor: pointer; }
 .danger-btn:active { transform: scale(0.97); background: #D71921; color: #FFFFFF; }
+.cal-sheet-btn { width: 100%; padding: 11px 14px; border-radius: 13px; border: 1px solid #30D158; background: rgba(48, 209, 88, 0.15); color: #30D158; font-family: var(--font-display); font-size: 10.5px; font-weight: 700; letter-spacing: 1.2px; cursor: pointer; }
+.cal-sheet-btn:active { transform: scale(0.97); background: #30D158; color: #08080A; }
+.gate-reconnect-btn {
+  display: none;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border-strong);
+  background: var(--text);
+  color: #08080A;
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.1px;
+  cursor: pointer;
+}
+.gate-reconnect-btn.show { display: block; }
+.gate-reconnect-btn:active { transform: scale(0.97); }
 
 .toast {
   position: fixed;
