@@ -135,6 +135,14 @@
     scrollHolding: false,
     scrollAccumY: 0,
     scrollAccumX: 0,
+    // Live gravity tilt angles (deg) for angle-locked continuous tilt-to-scroll!
+    curPitchDeg: 0,
+    curRollDeg: 0,
+    hasGravityAngle: false,
+    scrollBasePitch: 0,
+    scrollBaseRoll: 0,
+    scrollTouchVelX: 0,
+    scrollTouchVelY: 0,
     pendingDx: 0,
     pendingDy: 0,
 
@@ -904,11 +912,57 @@
   }
 
   let lastFrameTime = performance.now();
+  let lastAutoScrollHapticTs = 0;
   function flushLoop(now) {
     const dt = Math.min(0.05, Math.max(0.004, (now - lastFrameTime) / 1000));
     lastFrameTime = now;
 
-    if (state.connected) {
+    if (state.connected && state.approved) {
+      // Continuous Angle-Locked Tilt Scroll + Touch-Hold Scroll while holding RECENTER!
+      if (state.scrollHolding) {
+        let rateY = state.scrollTouchVelY; // wheel units/sec from finger hold-displacement
+        let rateX = state.scrollTouchVelX;
+
+        if (state.hasGravityAngle) {
+          const dPitch = state.curPitchDeg - state.scrollBasePitch; // + = tilted up/back, - = tilted down/forward
+          const dRoll  = state.curRollDeg  - state.scrollBaseRoll;  // + = tilted right, - = tilted left
+          const deadP = 5.5; // degrees
+          const deadR = 7.0; // degrees
+
+          if (Math.abs(dPitch) > deadP) {
+            const magP = Math.min(35, Math.abs(dPitch) - deadP);
+            // Smooth gentle-to-brisk auto-scroll curve: slight tilt = slow continuous reading scroll!
+            const speedP = (140 + Math.pow(magP / 14.0, 1.45) * 420) * state.sensitivity;
+            rateY += Math.sign(dPitch) * speedP;
+          }
+          if (Math.abs(dRoll) > deadR) {
+            const magR = Math.min(35, Math.abs(dRoll) - deadR);
+            const speedR = (140 + Math.pow(magR / 14.0, 1.45) * 380) * state.sensitivity;
+            rateX += Math.sign(dRoll) * speedR;
+          }
+        }
+
+        state.scrollAccumY += rateY * dt;
+        state.scrollAccumX += rateX * dt;
+
+        let sy = 0, sx = 0;
+        if (Math.abs(state.scrollAccumY) >= 24) {
+          sy = Math.trunc(state.scrollAccumY);
+          state.scrollAccumY -= sy;
+        }
+        if (Math.abs(state.scrollAccumX) >= 24) {
+          sx = Math.trunc(state.scrollAccumX);
+          state.scrollAccumX -= sx;
+        }
+        if (sy !== 0 || sx !== 0) {
+          sendBinaryScroll(sy, sx);
+          if (now - lastAutoScrollHapticTs > 130) {
+            lastAutoScrollHapticTs = now;
+            haptic(7, true);
+          }
+        }
+      }
+
       // Optional smooth rim-glide ONLY when finger is pressed all the way at the outer edge (>86%)
       if (state.joyActive) {
         const edgeMag = Math.max(Math.abs(state.joyNx), Math.abs(state.joyNy));
@@ -1184,7 +1238,40 @@
   }
 
   function onDeviceMotion(e) {
-    if (!state.gyroActive || !state.connected) return;
+    if (!state.connected || !state.approved) return;
+
+    // Continuously track smoothed gravity pitch & roll angles (needed for Tilt-Lock Scroll even if gyro cursor paused!)
+    const acc = e.accelerationIncludingGravity;
+    let ux = 0, uy = 0, uz = 1, hasGravity = false;
+    if (acc && acc.x !== null && acc.y !== null && acc.z !== null) {
+      const gSign = isIOS ? -1 : 1;
+      const gx = (acc.x || 0) * gSign;
+      const gy = (acc.y || 0) * gSign;
+      const gz = (acc.z || 0) * gSign;
+      const mag = Math.hypot(gx, gy, gz);
+      if (mag > 1.5) {
+        hasGravity = true;
+        ux = gx / mag;
+        uy = gy / mag;
+        uz = gz / mag;
+        // Continuous gravity tilt angles in degrees (zero gimbal lock!)
+        const rawPitch = Math.atan2(uy, uz) * (180 / Math.PI); // 0° flat, +90° upright
+        const rawRoll  = Math.atan2(-ux, Math.hypot(uy, uz)) * (180 / Math.PI); // + = tilted right, - = tilted left
+        if (!state.hasGravityAngle) {
+          state.curPitchDeg = rawPitch;
+          state.curRollDeg = rawRoll;
+          state.hasGravityAngle = true;
+        } else {
+          state.curPitchDeg += (rawPitch - state.curPitchDeg) * 0.28;
+          state.curRollDeg  += (rawRoll  - state.curRollDeg)  * 0.28;
+        }
+      }
+    }
+
+    // When holding RECENTER, flushLoop handles continuous angle-locked tilt scrolling smoothly at 60fps!
+    if (state.scrollHolding) return;
+    if (!state.gyroActive) return;
+
     const rr = e.rotationRate;
     if (!rr) return;
 
@@ -1196,56 +1283,43 @@
     const dt = state.lastMotionTime ? Math.min(0.05, Math.max(0.004, (now - state.lastMotionTime) / 1000)) : 0.016;
     state.lastMotionTime = now;
 
-    // Unified Portrait (X, Y, Z) axis mapping for BOTH iPhone Safari AND Android Chrome
-    // (modern Chromium on Android & Nothing Phone also maps rotationRate alpha/beta/gamma -> X/Y/Z)
+    // Unified (X, Y, Z) portrait hardware axes for BOTH iPhone Safari & Android Chrome
     const wx = a;
     const wy = b;
     const wz = g;
 
+    // Full 3D gravity-projected orthonormal basis (works Flat, 45° Remote, Vertically Straight 90°, AND Landscape!)
     let yawRate = wz;
     let pitchRate = wx;
-    const acc = e.accelerationIncludingGravity;
-    if (acc && acc.x !== null && acc.y !== null && acc.z !== null) {
-      const gSign = isIOS ? -1 : 1;
-      const gx = (acc.x || 0) * gSign, gy = (acc.y || 0) * gSign, gz = (acc.z || 0) * gSign;
-      const mag = Math.hypot(gx, gy, gz);
-      if (mag > 1.5) {
-        yawRate = wx * (gx / mag) + wy * (gy / mag) + wz * (gz / mag);
+    if (hasGravity) {
+      // 1. Horizontal aiming around true World-UP axis u:
+      //    Flat (uz=1) -> wz; Vertically Straight (uy=1) -> wy; Landscape (ux=±1) -> ±wx!
+      yawRate = wx * ux + wy * uy + wz * uz;
+
+      // 2. When held horizontally flat (|uz| > 0.50), tilting/rolling left or right (wy) ALSO steers left/right!
+      if (Math.abs(uz) > 0.50) {
+        const flatWeight = Math.min(1.0, (Math.abs(uz) - 0.50) / 0.35);
+        // Right-hand rule around +Y: tilting right edge down is +wy -> move cursor RIGHT (dx > 0 -> subtract from yawRate)
+        yawRate -= wy * flatWeight * 0.90;
+      }
+
+      // 3. Vertical aiming around Screen-Right axis r = blend between (1,0,0) when flat & (uy,-ux,0)/xyMag when upright/landscape:
+      //    Flat -> +wx; Vertically Straight (uy=1) -> +wx; Landscape Left (ux=1) -> -wy; Landscape Right (ux=-1) -> +wy!
+      const xyMag = Math.hypot(ux, uy);
+      if (xyMag > 0.25) {
+        const upBlend = Math.min(1.0, (xyMag - 0.25) / 0.35);
+        const rx = (1.0 - upBlend) * 1.0 + upBlend * (uy / xyMag);
+        const ry = upBlend * (-ux / xyMag);
+        const rLen = Math.hypot(rx, ry) || 1.0;
+        pitchRate = wx * (rx / rLen) + wy * (ry / rLen);
+      } else {
         pitchRate = wx;
       }
     }
 
     if (state.swapXY) { const tmp = yawRate; yawRate = pitchRate; pitchRate = tmp; }
 
-    // While holding RECENTER: 2D Gyro Scroll (Up/Down tilt = vertical, Left/Right tilt = side scroll!)
-    if (state.scrollHolding) {
-      let sendY = 0;
-      let sendX = 0;
-      if (Math.abs(pitchRate) > 2.4) {
-        state.scrollAccumY += pitchRate * dt * 16 * state.sensitivity;
-        const stepY = Math.trunc(state.scrollAccumY);
-        if (Math.abs(stepY) >= 22) {
-          state.scrollAccumY -= stepY;
-          sendY = stepY;
-        }
-      }
-      if (Math.abs(yawRate) > 2.4) {
-        state.scrollAccumX += (state.invertX ? 1 : -1) * yawRate * dt * 16 * state.sensitivity;
-        const stepX = Math.trunc(state.scrollAccumX);
-        if (Math.abs(stepX) >= 22) {
-          state.scrollAccumX -= stepX;
-          sendX = stepX;
-        }
-      }
-      if (sendY !== 0 || sendX !== 0) {
-        sendBinaryScroll(sendY, sendX);
-        if (performance.now() - _lastHapticTs > 95) haptic(8, true);
-      }
-      return;
-    }
-
     // Suppress gyro micro-shake while user is actively sliding their finger on the Draw Pad!
-    // (Eliminates hand-rocking jitter when drawing smooth strokes on the glass!)
     if (state.joyActive && (now - state.padLastMoveTs) < 220) {
       state.emaYaw *= 0.5;
       state.emaPitch *= 0.5;
@@ -1260,7 +1334,6 @@
       return;
     }
 
-    // Adaptive EMA low-pass filter: steady & silky when drawing slowly, zero-lag on fast flicks
     const normSpeed = Math.max(0, rawMag - deadzone);
     const alpha = Math.min(0.72, 0.28 + normSpeed / 120.0);
     state.emaYaw += (yawRate - state.emaYaw) * alpha;
@@ -1560,23 +1633,25 @@
     },
   });
 
-  // ---------- EXTRA BUTTON 1: RECENTER (Tap) / 2D TOUCH + GYRO SCROLL (Hold) ----------
+  // ---------- EXTRA BUTTON 1: RECENTER (Double-Tap ONLY) / ANGLE-LOCKED TILT & TOUCH SCROLL (Hold) ----------
   let recPointerId = null;
   let recHoldTimer = null;
-  let recStartX = 0, recStartY = 0, recLastX = 0, recLastY = 0;
-  let recTouchAccX = 0, recTouchAccY = 0;
-  let recScrollHapticTs = 0;
+  let recLastTapTs = 0;
+  let recStartX = 0, recStartY = 0;
 
   function activateRecenterScroll() {
     if (state.scrollHolding) return;
     state.scrollHolding = true;
     state.scrollAccumX = 0;
     state.scrollAccumY = 0;
-    recTouchAccX = 0;
-    recTouchAccY = 0;
+    state.scrollTouchVelX = 0;
+    state.scrollTouchVelY = 0;
+    // Lock current phone angle as neutral 0° — slight tilt up/down/left/right auto-scrolls continuously!
+    state.scrollBasePitch = state.curPitchDeg;
+    state.scrollBaseRoll = state.curRollDeg;
     el.btnExtra1.classList.add("active");
     haptic(22, true);
-    showToast("SCROLL ON · SWIPE OR TILT ↕ ↔");
+    showToast("TILT-SCROLL LOCKED · TILT OR SLIDE ↕ ↔");
   }
 
   el.btnExtra1.addEventListener("pointerdown", (e) => {
@@ -1585,23 +1660,21 @@
     if (recPointerId !== null) return;
     recPointerId = e.pointerId;
     try { el.btnExtra1.setPointerCapture(e.pointerId); } catch (_) {}
-    recStartX = recLastX = e.clientX;
-    recStartY = recLastY = e.clientY;
+    recStartX = e.clientX;
+    recStartY = e.clientY;
     el.btnExtra1.classList.add("pressed");
     clearTimeout(recHoldTimer);
-    recHoldTimer = setTimeout(activateRecenterScroll, 220);
+    recHoldTimer = setTimeout(activateRecenterScroll, 230);
   });
 
   el.btnExtra1.addEventListener("pointermove", (e) => {
     if (e.pointerId !== recPointerId) return;
     e.preventDefault();
-    const dx = e.clientX - recLastX;
-    const dy = e.clientY - recLastY;
-    recLastX = e.clientX;
-    recLastY = e.clientY;
+    const ox = e.clientX - recStartX;
+    const oy = e.clientY - recStartY;
 
     if (!state.scrollHolding) {
-      if (Math.hypot(e.clientX - recStartX, e.clientY - recStartY) >= 7) {
+      if (Math.hypot(ox, oy) >= 8) {
         clearTimeout(recHoldTimer);
         activateRecenterScroll();
       } else {
@@ -1609,29 +1682,10 @@
       }
     }
 
-    // Touch 2D scroll while holding RECENTER:
-    // Finger moving UP/DOWN -> vertical scroll; Finger swiping LEFT/RIGHT -> horizontal side scroll!
-    recTouchAccY += -dy * 5.2 * state.sensitivity;
-    recTouchAccX += dx * 5.2 * state.sensitivity;
-
-    let sy = 0, sx = 0;
-    if (Math.abs(recTouchAccY) >= 24) {
-      sy = Math.trunc(recTouchAccY);
-      recTouchAccY -= sy;
-    }
-    if (Math.abs(recTouchAccX) >= 24) {
-      sx = Math.trunc(recTouchAccX);
-      recTouchAccX -= sx;
-    }
-
-    if (sy !== 0 || sx !== 0) {
-      sendBinaryScroll(sy, sx);
-      const now = performance.now();
-      if (now - recScrollHapticTs > 72) {
-        recScrollHapticTs = now;
-        haptic(8, true);
-      }
-    }
+    // Velocity touch scroll from thumb displacement (works cleanly even near the bottom edge!)
+    const dead = 8;
+    state.scrollTouchVelY = Math.abs(oy) > dead ? (-Math.sign(oy) * Math.min(900, (Math.abs(oy) - dead) * 14) * state.sensitivity) : 0;
+    state.scrollTouchVelX = Math.abs(ox) > dead ? (Math.sign(ox) * Math.min(900, (Math.abs(ox) - dead) * 14) * state.sensitivity) : 0;
   });
 
   const endRecenter = (e, cancelled) => {
@@ -1645,16 +1699,26 @@
       state.scrollHolding = false;
       state.scrollAccumX = 0;
       state.scrollAccumY = 0;
-      haptic(14, true); // Crisp release haptic so user feels scroll stop!
+      state.scrollTouchVelX = 0;
+      state.scrollTouchVelY = 0;
+      haptic(14, true); // Crisp release haptic so user feels auto-scroll stop!
       return;
     }
 
     if (!cancelled) {
-      sendJson({ type: "recenter" });
-      state.lastOrientAlpha = null;
-      state.lastOrientBeta = null;
-      haptic(14, true);
-      showToast("CURSOR RECENTERED");
+      const now = performance.now();
+      if (now - recLastTapTs < 360) {
+        // Double-tap (tap-tap) ONLY recenters the cursor!
+        recLastTapTs = 0;
+        sendJson({ type: "recenter" });
+        state.lastOrientAlpha = null;
+        state.lastOrientBeta = null;
+        haptic([12, 26, 12], true);
+        showToast("POINTER RECENTERED");
+      } else {
+        recLastTapTs = now;
+        showToast("TAP AGAIN TO RECENTER · HOLD TO SCROLL");
+      }
     }
   };
 

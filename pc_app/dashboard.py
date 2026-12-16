@@ -1,16 +1,17 @@
 """
 Minimalistic 2-Column Nothing-UI Desktop Dashboard for Air Mouse.
-Fixes:
-  - Spacious 2-column layout so the QR code NEVER overlaps or hides behind the URL!
-  - Dedicated WI-FI | BLUETOOTH (NO WI-FI) | TRUST HTTPS tabs
-  - Live Bluetooth PAN detection + 1-click "OPEN BLUETOOTH PAN" button + auto-polling
-  - 1-tap "TRUST HTTPS" QR code to remove browser "Not Secure" warning permanently
-  - Unified Tool Cursor toggle + prominent QUIT & STOP SERVER lockdown button
+Features:
+  - Spacious non-overlapping 2-column layout (900x660)
+  - Dedicated WI-FI | BLUETOOTH (NO WI-FI) | FIX 'NOT SECURE' tabs
+  - Confirmation dialog before Generating New QR (prevents accidental disconnects!)
+  - Scrollable Devices List right below "Generate New QR" showing ALL pending
+    (with ✓ ALLOW / ✕ DENY) and connected (#1, #2... with ✕ REMOVE) phones!
+  - Whiteboard Protection (ALLOW CLICKING: OFF/ON) + Quit & Stop Server lockdown
 """
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
@@ -22,7 +23,9 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QStackedWidget,
     QSystemTrayIcon,
@@ -52,6 +55,34 @@ QFrame#QrFrame {
     background-color: #FFFFFF;
     border-radius: 14px;
 }
+QFrame#DeviceRow {
+    background-color: #181820;
+    border: 1px solid #2A2A36;
+    border-radius: 11px;
+}
+QFrame#DeviceRowPending {
+    background-color: #241B0B;
+    border: 1px solid #FFD60A;
+    border-radius: 11px;
+}
+QScrollArea#DevicesScroll {
+    background-color: #0E0E13;
+    border: 1px solid #24242E;
+    border-radius: 12px;
+}
+QScrollBar:vertical {
+    background: #121218;
+    width: 7px;
+    border-radius: 3px;
+}
+QScrollBar::handle:vertical {
+    background: #363646;
+    border-radius: 3px;
+    min-height: 20px;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
 QLabel#BrandTitle {
     font-family: "Consolas", "Cascadia Mono", monospace;
     font-size: 20px;
@@ -69,21 +100,21 @@ QLabel#SectionTag {
     font-family: "Consolas", "Cascadia Mono", monospace;
     font-size: 10px;
     font-weight: 700;
-    letter-spacing: 1.6px;
+    letter-spacing: 1.5px;
     color: #8A8A98;
 }
 QLabel#UrlLabel {
     font-family: "Consolas", "Cascadia Mono", monospace;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     color: #FFFFFF;
     background-color: #191920;
     border: 1px solid #2C2C36;
     border-radius: 10px;
-    padding: 8px 10px;
+    padding: 7px 10px;
 }
 QLabel#HintLabel {
-    font-size: 11px;
+    font-size: 10.5px;
     color: #9A9AA8;
 }
 QComboBox {
@@ -91,9 +122,9 @@ QComboBox {
     color: #F4F4F6;
     border: 1px solid #2D2D38;
     border-radius: 10px;
-    padding: 7px 10px;
+    padding: 6px 10px;
     font-family: "Consolas", "Segoe UI", monospace;
-    font-size: 11.5px;
+    font-size: 11px;
 }
 QComboBox::drop-down {
     border: none;
@@ -132,6 +163,22 @@ QPushButton#PrimaryBtn {
 QPushButton#PrimaryBtn:hover {
     background-color: #EE242D;
 }
+QPushButton#AllowBtn {
+    background-color: #30D158;
+    border-color: #30D158;
+    color: #08080A;
+    padding: 4px 10px;
+    font-size: 9.5px;
+    border-radius: 8px;
+}
+QPushButton#DenyBtn {
+    background-color: #D71921;
+    border-color: #D71921;
+    color: #FFFFFF;
+    padding: 4px 10px;
+    font-size: 9.5px;
+    border-radius: 8px;
+}
 QPushButton#ToggleOn {
     background-color: #F4F4F6;
     color: #09090B;
@@ -159,6 +206,14 @@ QSlider::handle:horizontal {
     margin: -6px 0;
     border-radius: 8px;
 }
+QMessageBox {
+    background-color: #121216;
+    color: #F4F4F6;
+}
+QMessageBox QLabel {
+    color: #F4F4F6;
+    font-size: 12px;
+}
 """
 
 
@@ -177,15 +232,12 @@ def _make_app_icon() -> QIcon:
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor("#D71921"))
     p.drawEllipse(22, 22, 20, 20)
-    p.setBrush(QColor("#FFFFFF"))
-    for (x, y) in [(30, 10), (30, 50), (10, 30), (50, 30)]:
-        p.drawEllipse(x, y, 4, 4)
     p.end()
     return QIcon(pix)
 
 
 class DashboardWindow(QMainWindow):
-    """Spacious 2-column PC companion window with Wi-Fi, Bluetooth PAN, and HTTPS Trust."""
+    """Spacious 2-column PC companion window with scrollable Devices list below Generate New QR."""
 
     request_refresh_networks = pyqtSignal()
     request_clear_overlay = pyqtSignal()
@@ -204,8 +256,8 @@ class DashboardWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("AIR MOUSE — PC Companion")
-        self.setMinimumSize(850, 610)
-        self.resize(860, 625)
+        self.setMinimumSize(880, 660)
+        self.resize(910, 690)
         self.setStyleSheet(NOTHING_QSS)
 
         self._icon = _make_app_icon()
@@ -216,8 +268,6 @@ class DashboardWindow(QMainWindow):
         self._https_port: int = 8443
         self._http_port: int = 8080
         self._session_token: str = ""
-        self._pending_queue: List[tuple] = []  # list of (conn_id, device_label, peer_ip)
-        self._pending_conn_id: Optional[str] = None
         self._overlay_on: bool = True
         self._allow_clicking: bool = False
         self._tool_cursor_on: bool = True
@@ -228,7 +278,6 @@ class DashboardWindow(QMainWindow):
         self._build_ui()
         self._setup_tray()
 
-        # Auto-poll for Bluetooth PAN / Wi-Fi IP changes every 3 seconds
         self._net_poll = QTimer(self)
         self._net_poll.setInterval(3000)
         self._net_poll.timeout.connect(self.request_refresh_networks.emit)
@@ -240,16 +289,16 @@ class DashboardWindow(QMainWindow):
         self.setCentralWidget(root)
 
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(20, 16, 20, 16)
-        outer.setSpacing(14)
+        outer.setContentsMargins(18, 14, 18, 16)
+        outer.setSpacing(12)
 
-        # Top Header Bar
+        # Header Bar
         header = QHBoxLayout()
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         brand = QLabel("AIR MOUSE")
         brand.setObjectName("BrandTitle")
-        sub = QLabel("GYRO AIR POINTER · UNIFIED PEN & LASER")
+        sub = QLabel("GYRO AIR POINTER · MULTI-DISPLAY WHITEBOARD")
         sub.setObjectName("BrandSub")
         title_box.addWidget(brand)
         title_box.addWidget(sub)
@@ -265,44 +314,18 @@ class DashboardWindow(QMainWindow):
         header.addWidget(self._status_pill)
         outer.addLayout(header)
 
-        # Inline Device Approval Banner (shown ONLY when a removed/old-QR device requests access)
-        self._approval_frame = QFrame()
-        self._approval_frame.setStyleSheet(
-            "QFrame { background-color: #261B0A; border: 1.5px solid #FFD60A; border-radius: 14px; }"
-        )
-        ap_l = QHBoxLayout(self._approval_frame)
-        ap_l.setContentsMargins(14, 10, 14, 10)
-        ap_l.setSpacing(10)
-        self._approval_lbl = QLabel("⚠ Connection request")
-        self._approval_lbl.setStyleSheet("font-family: Consolas, monospace; font-size: 11px; font-weight: 700; color: #FFD60A; border: none;")
-        ap_l.addWidget(self._approval_lbl, 1)
-
-        acc_btn = QPushButton("✓ ALLOW")
-        acc_btn.setStyleSheet("background-color: #30D158; color: #08080A; border: none; padding: 6px 14px;")
-        acc_btn.clicked.connect(self._on_approve_clicked)
-        ap_l.addWidget(acc_btn)
-
-        deny_btn = QPushButton("✕ DENY")
-        deny_btn.setObjectName("PrimaryBtn")
-        deny_btn.setStyleSheet("padding: 6px 14px;")
-        deny_btn.clicked.connect(self._on_deny_clicked)
-        ap_l.addWidget(deny_btn)
-
-        self._approval_frame.hide()
-        outer.addWidget(self._approval_frame)
-
         # Main 2-Column Content Row
         cols = QHBoxLayout()
-        cols.setSpacing(16)
+        cols.setSpacing(14)
 
-        # ==================== LEFT COLUMN: CONNECTION & QR ====================
+        # ==================== LEFT COLUMN: QR + GENERATE NEW QR + SCROLLABLE DEVICES LIST ====================
         left_card = QFrame()
         left_card.setObjectName("Card")
         left_l = QVBoxLayout(left_card)
-        left_l.setContentsMargins(18, 16, 18, 16)
-        left_l.setSpacing(12)
+        left_l.setContentsMargins(16, 14, 16, 14)
+        left_l.setSpacing(10)
 
-        # Mode Tabs: WI-FI | BLUETOOTH | TRUST HTTPS
+        # Mode Tabs
         tab_row = QHBoxLayout()
         tab_row.setSpacing(6)
         self._tab_btns = {}
@@ -313,22 +336,21 @@ class DashboardWindow(QMainWindow):
             self._tab_btns[tid] = b
         left_l.addLayout(tab_row)
 
-        # Stacked controls per tab (top portion)
+        # Compact Tab Selector Area
         self._tab_stack = QStackedWidget()
-        self._tab_stack.setMaximumHeight(112)
+        self._tab_stack.setMaximumHeight(96)
 
-        # Page 0: Wi-Fi selector
         wifi_page = QWidget()
         wp_l = QVBoxLayout(wifi_page)
         wp_l.setContentsMargins(0, 2, 0, 0)
-        wp_l.setSpacing(6)
+        wp_l.setSpacing(5)
         w_hdr = QHBoxLayout()
         w_tag = QLabel("ACTIVE NETWORK ADAPTER")
         w_tag.setObjectName("SectionTag")
         w_hdr.addWidget(w_tag)
         w_hdr.addStretch()
         refresh_btn = QPushButton("↻ REFRESH")
-        refresh_btn.setStyleSheet("padding: 4px 8px; font-size: 9.5px; border-radius: 8px;")
+        refresh_btn.setStyleSheet("padding: 3px 8px; font-size: 9px; border-radius: 7px;")
         refresh_btn.clicked.connect(self.request_refresh_networks.emit)
         w_hdr.addWidget(refresh_btn)
         wp_l.addLayout(w_hdr)
@@ -337,103 +359,110 @@ class DashboardWindow(QMainWindow):
         wp_l.addWidget(self._iface_combo)
         self._tab_stack.addWidget(wifi_page)
 
-        # Page 1: Bluetooth PAN panel (Android & iPhone without Wi-Fi)
         bt_page = QWidget()
         bp_l = QVBoxLayout(bt_page)
         bp_l.setContentsMargins(0, 2, 0, 0)
-        bp_l.setSpacing(6)
+        bp_l.setSpacing(5)
         self._bt_badge = QLabel("● BLUETOOTH PAN: CHECKING...")
-        self._bt_badge.setStyleSheet(
-            "font-family: Consolas, monospace; font-size: 10px; font-weight: 700; color: #FFD60A;"
-        )
+        self._bt_badge.setStyleSheet("font-family: Consolas, monospace; font-size: 9.5px; font-weight: 700; color: #FFD60A;")
         bp_l.addWidget(self._bt_badge)
-
         self._bt_phone_combo = QComboBox()
         bp_l.addWidget(self._bt_phone_combo)
-
         bt_row = QHBoxLayout()
-        bt_row.setSpacing(8)
+        bt_row.setSpacing(6)
         self._bt_open_btn = QPushButton("⚡ CONNECT BLUETOOTH PAN")
         self._bt_open_btn.setObjectName("PrimaryBtn")
+        self._bt_open_btn.setStyleSheet("padding: 5px 10px; font-size: 9.5px;")
         self._bt_open_btn.clicked.connect(self._on_connect_bt_pan)
         bt_row.addWidget(self._bt_open_btn, 1)
         bt_ref = QPushButton("↻ SCAN")
+        bt_ref.setStyleSheet("padding: 5px 10px; font-size: 9.5px;")
         bt_ref.clicked.connect(self.request_refresh_networks.emit)
         bt_row.addWidget(bt_ref)
         bp_l.addLayout(bt_row)
         self._tab_stack.addWidget(bt_page)
 
-        # Page 2: Trust HTTPS instructions
         trust_page = QWidget()
         tp_l = QVBoxLayout(trust_page)
         tp_l.setContentsMargins(0, 2, 0, 0)
         tp_l.setSpacing(4)
-        tp_tag = QLabel("REMOVE BROWSER 'NOT SECURE' WARNING (ONE-TIME)")
+        tp_tag = QLabel("REMOVE 'NOT SECURE' WARNING (ONE-TIME)")
         tp_tag.setObjectName("SectionTag")
         tp_l.addWidget(tp_tag)
         tp_hint = QLabel(
-            "Scan the QR code below on your phone to install the local Air Mouse Root CA.\n"
+            "Scan the QR below on your phone to install Air Mouse Local Root CA.\n"
             "iPhone: Settings → VPN & Device Mgmt → Install, then About → Certificate Trust → ON."
         )
         tp_hint.setObjectName("HintLabel")
         tp_hint.setWordWrap(True)
         tp_l.addWidget(tp_hint)
         self._tab_stack.addWidget(trust_page)
-
         left_l.addWidget(self._tab_stack)
 
-        # Dedicated Unobstructed QR Code Container (guaranteed separation from URL bar!)
+        # Dedicated Unobstructed QR Code Container
         qr_holder = QHBoxLayout()
         qr_holder.addStretch()
         qr_frame = QFrame()
         qr_frame.setObjectName("QrFrame")
-        qr_frame.setFixedSize(216, 216)
+        qr_frame.setFixedSize(184, 184)
         qf_l = QVBoxLayout(qr_frame)
-        qf_l.setContentsMargins(10, 10, 10, 10)
+        qf_l.setContentsMargins(8, 8, 8, 8)
         self._qr_label = QLabel("Starting...")
         self._qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._qr_label.setWordWrap(True)
-        self._qr_label.setStyleSheet("color: #111114; font-family: Consolas, monospace; font-size: 11px;")
+        self._qr_label.setStyleSheet("color: #111114; font-family: Consolas, monospace; font-size: 10px;")
         qf_l.addWidget(self._qr_label)
         qr_holder.addWidget(qr_frame)
         qr_holder.addStretch()
         left_l.addLayout(qr_holder)
 
-        # URL Bar cleanly BELOW the QR Code
+        # URL Row
         url_row = QHBoxLayout()
-        url_row.setSpacing(8)
+        url_row.setSpacing(6)
         self._url_label = QLabel("https://...")
         self._url_label.setObjectName("UrlLabel")
         self._url_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         url_row.addWidget(self._url_label, 1)
-
         copy_btn = QPushButton("COPY")
-        copy_btn.setFixedWidth(58)
+        copy_btn.setFixedWidth(56)
         copy_btn.clicked.connect(self._copy_url)
         url_row.addWidget(copy_btn)
         left_l.addLayout(url_row)
 
-        # New QR / Revoke Old Session Button
-        regen_btn = QPushButton("↻ GENERATE NEW QR (REVOKE OLD DEVICES)")
-        regen_btn.setToolTip("Invalidates the previous QR code and disconnects all currently connected phones")
-        regen_btn.clicked.connect(self.request_regenerate_qr.emit)
+        # Generate New QR Button (with Confirmation Popup Dialog!)
+        regen_btn = QPushButton("↻ GENERATE NEW QR (REVOKE OLD)")
+        regen_btn.setToolTip("Asks confirmation, then creates a fresh QR code and disconnects old devices")
+        regen_btn.clicked.connect(self._confirm_regenerate_qr)
         left_l.addWidget(regen_btn)
 
-        self._qr_footer_hint = QLabel(
-            "Scan with iPhone/Android camera. Hold phone upright (camera ahead) to point."
-        )
-        self._qr_footer_hint.setObjectName("HintLabel")
-        self._qr_footer_hint.setWordWrap(True)
-        left_l.addWidget(self._qr_footer_hint)
+        # Scrollable Devices List RIGHT BELOW Generate New QR (ZERO overlap!)
+        dev_hdr = QLabel("DEVICES (PENDING & CONNECTED)")
+        dev_hdr.setObjectName("SectionTag")
+        left_l.addWidget(dev_hdr)
 
-        cols.addWidget(left_card, 11)
+        self._devices_scroll = QScrollArea()
+        self._devices_scroll.setObjectName("DevicesScroll")
+        self._devices_scroll.setWidgetResizable(True)
+        self._devices_scroll.setMinimumHeight(110)
+        self._devices_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self._devices_container = QWidget()
+        self._devices_container.setStyleSheet("background: transparent;")
+        self._devices_layout = QVBoxLayout(self._devices_container)
+        self._devices_layout.setContentsMargins(8, 8, 8, 8)
+        self._devices_layout.setSpacing(7)
+        self._devices_layout.addStretch()
+        self._devices_scroll.setWidget(self._devices_container)
+        left_l.addWidget(self._devices_scroll, 1)
+
+        cols.addWidget(left_card, 12)
 
         # ==================== RIGHT COLUMN: DESKTOP CONTROLS ====================
         right_card = QFrame()
         right_card.setObjectName("Card")
         right_l = QVBoxLayout(right_card)
-        right_l.setContentsMargins(18, 16, 18, 16)
-        right_l.setSpacing(14)
+        right_l.setContentsMargins(16, 14, 16, 14)
+        right_l.setSpacing(13)
 
         ctrl_tag = QLabel("DESKTOP CONTROLS")
         ctrl_tag.setObjectName("SectionTag")
@@ -444,7 +473,7 @@ class DashboardWindow(QMainWindow):
         t_row1.setSpacing(8)
         self._click_btn = QPushButton("ALLOW CLICKING: OFF")
         self._click_btn.setObjectName("ToggleOff")
-        self._click_btn.setToolTip("OFF = Safe Whiteboard Mode (apps behind cannot be clicked). ON = Phone controls OS mouse.")
+        self._click_btn.setToolTip("OFF = Safe Whiteboard Mode. ON = Phone controls OS mouse clicks.")
         self._click_btn.clicked.connect(self._toggle_allow_clicking)
         t_row1.addWidget(self._click_btn)
 
@@ -459,28 +488,11 @@ class DashboardWindow(QMainWindow):
         self._cursor_btn.clicked.connect(self._toggle_tool_cursor)
         right_l.addWidget(self._cursor_btn)
 
-        # Connected Devices Manager (Remove specific device -> requires PC accept to reconnect)
-        dev_tag = QLabel("CONNECTED DEVICES (REMOVE = ACCEPT-ONLY RECONNECT)")
-        dev_tag.setObjectName("SectionTag")
-        right_l.addWidget(dev_tag)
-
-        dev_row = QHBoxLayout()
-        dev_row.setSpacing(8)
-        self._devices_combo = QComboBox()
-        self._devices_combo.addItem("No phone connected", None)
-        dev_row.addWidget(self._devices_combo, 1)
-
-        self._kick_btn = QPushButton("✕ REMOVE")
-        self._kick_btn.setFixedWidth(86)
-        self._kick_btn.clicked.connect(self._on_kick_clicked)
-        dev_row.addWidget(self._kick_btn)
-        right_l.addLayout(dev_row)
-
         # Sensitivity slider
         sens_box = QVBoxLayout()
         sens_box.setSpacing(6)
         sens_row = QHBoxLayout()
-        sens_lbl = QLabel("CURSOR SPEED")
+        sens_lbl = QLabel("POINTER SPEED")
         sens_lbl.setObjectName("SectionTag")
         self._sens_val = QLabel("1.0x")
         self._sens_val.setStyleSheet("font-family: Consolas, monospace; font-size: 11px; color: #FFFFFF;")
@@ -525,17 +537,22 @@ class DashboardWindow(QMainWindow):
         act_row.addWidget(clear_btn)
         right_l.addLayout(act_row)
 
+        self._qr_footer_hint = QLabel(
+            "Every new phone requires clicking ✓ ALLOW in the Devices list before movement, hovering, or settings open."
+        )
+        self._qr_footer_hint.setObjectName("HintLabel")
+        self._qr_footer_hint.setWordWrap(True)
+        right_l.addWidget(self._qr_footer_hint)
+
         right_l.addStretch()
 
-        # Live Activity Status
-        self._activity_lbl = QLabel("Ready — unified pen & laser overlay active")
+        self._activity_lbl = QLabel("Ready — multi-display whiteboard overlay active")
         self._activity_lbl.setStyleSheet(
             "font-family: Consolas, monospace; font-size: 10.5px; color: #8A8A98; "
             "background-color: #17171D; border: 1px solid #24242E; border-radius: 10px; padding: 8px 10px;"
         )
         right_l.addWidget(self._activity_lbl)
 
-        # Bottom Power Row: Hide to Tray + Prominent QUIT & STOP SERVER
         foot = QHBoxLayout()
         foot.setSpacing(8)
         tray_btn = QPushButton("HIDE TO TRAY")
@@ -552,7 +569,21 @@ class DashboardWindow(QMainWindow):
         cols.addWidget(right_card, 10)
         outer.addLayout(cols, 1)
 
+        self.set_connected_devices([])
         self._select_tab("wifi")
+
+    def _confirm_regenerate_qr(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Generate New QR Code?")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("Generate a brand-new QR code?")
+        box.setInformativeText(
+            "This will invalidate the current QR code and disconnect all currently connected phones."
+        )
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if box.exec() == QMessageBox.StandardButton.Yes:
+            self.request_regenerate_qr.emit()
 
     def _select_tab(self, tab: str) -> None:
         self._active_tab = tab
@@ -572,7 +603,7 @@ class DashboardWindow(QMainWindow):
         act_show.triggered.connect(self._restore_window)
         act_clear = QAction("Erase All Drawings", self)
         act_clear.triggered.connect(self.request_clear_overlay.emit)
-        act_undo = QAction("Undo Last Stroke", self)
+        act_undo = QAction("Undo Last Item", self)
         act_undo.triggered.connect(self.request_undo_overlay.emit)
         act_quit = QAction("Quit & Stop Server", self)
         act_quit.triggered.connect(self._quit_app)
@@ -624,51 +655,84 @@ class DashboardWindow(QMainWindow):
         self._session_token = token
         self._update_qr()
 
-    def set_connected_devices(self, devices: list) -> None:
-        self._devices_combo.blockSignals(True)
-        self._devices_combo.clear()
-        if devices:
-            for item in devices:
-                self._devices_combo.addItem(item["label"], item["conn_id"])
-            self._kick_btn.setEnabled(True)
-        else:
-            self._devices_combo.addItem("No phone connected", None)
-            self._kick_btn.setEnabled(False)
-        self._devices_combo.blockSignals(False)
+    def set_connected_devices(self, devices: List[Dict]) -> None:
+        """Render scrollable list of pending (ALLOW/DENY) & connected (#1, #2... REMOVE) devices."""
+        while self._devices_layout.count():
+            item = self._devices_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
 
-    def _refresh_approval_banner(self) -> None:
-        if self._pending_queue:
-            cid, label, peer_ip = self._pending_queue[0]
-            self._pending_conn_id = cid
-            extra = f" (+{len(self._pending_queue) - 1} waiting)" if len(self._pending_queue) > 1 else ""
-            self._approval_lbl.setText(f"⚠ {label} ({peer_ip}) wants to connect{extra}")
-            self._approval_frame.show()
-        else:
-            self._pending_conn_id = None
-            self._approval_frame.hide()
+        if not devices:
+            empty = QLabel("No devices yet — scan the QR code above.")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setStyleSheet("color: #6E6E7C; font-family: Consolas, monospace; font-size: 10.5px; padding: 18px;")
+            self._devices_layout.addWidget(empty)
+            self._devices_layout.addStretch()
+            return
+
+        for d in devices:
+            cid = str(d.get("conn_id", ""))
+            approved = bool(d.get("approved", True))
+            num = d.get("device_num", 0)
+            name = d.get("device_name") or d.get("label", "Phone")
+            ip = d.get("peer_ip", "")
+
+            row = QFrame()
+            row.setObjectName("DeviceRow" if approved else "DeviceRowPending")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(10, 7, 10, 7)
+            rl.setSpacing(8)
+
+            badge = QLabel(f"#{num}")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setFixedSize(30, 24)
+            badge.setStyleSheet(
+                "font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700; border-radius: 7px; "
+                + ("background: #D71921; color: #FFFFFF;" if approved else "background: #FFD60A; color: #08080A;")
+            )
+            rl.addWidget(badge)
+
+            info_col = QVBoxLayout()
+            info_col.setSpacing(1)
+            lbl_name = QLabel(f"{name}")
+            lbl_name.setStyleSheet("font-family: Consolas, monospace; font-size: 11px; font-weight: 700; color: #FFFFFF;")
+            lbl_sub = QLabel(f"{ip} · {'ACTIVE' if approved else 'WAITING ALLOW'}")
+            lbl_sub.setStyleSheet(
+                "font-family: Consolas, monospace; font-size: 9px; color: "
+                + ("#30D158;" if approved else "#FFD60A;")
+            )
+            info_col.addWidget(lbl_name)
+            info_col.addWidget(lbl_sub)
+            rl.addLayout(info_col, 1)
+
+            if approved:
+                rm_btn = QPushButton("✕ REMOVE")
+                rm_btn.setObjectName("DenyBtn")
+                rm_btn.clicked.connect(lambda _c=False, c=cid: self.request_kick_client.emit(c))
+                rl.addWidget(rm_btn)
+            else:
+                allow_btn = QPushButton("✓ ALLOW")
+                allow_btn.setObjectName("AllowBtn")
+                allow_btn.clicked.connect(lambda _c=False, c=cid: self.request_approve_client.emit(c))
+                rl.addWidget(allow_btn)
+
+                deny_btn = QPushButton("✕")
+                deny_btn.setObjectName("DenyBtn")
+                deny_btn.setFixedWidth(30)
+                deny_btn.clicked.connect(lambda _c=False, c=cid: self.request_deny_client.emit(c))
+                rl.addWidget(deny_btn)
+
+            self._devices_layout.addWidget(row)
+
+        self._devices_layout.addStretch()
 
     def show_approval_request(self, conn_id: str, device_name: str, peer_ip: str) -> None:
-        self._pending_queue = [x for x in self._pending_queue if x[0] != conn_id]
-        self._pending_queue.append((conn_id, device_name, peer_ip))
-        self._refresh_approval_banner()
+        # Raise dashboard cleanly so user sees the pending device card right below Generate New QR
         self._restore_window()
 
     def clear_approval_request(self, conn_id: str) -> None:
-        self._pending_queue = [x for x in self._pending_queue if x[0] != conn_id]
-        self._refresh_approval_banner()
-
-    def _on_approve_clicked(self) -> None:
-        if self._pending_conn_id:
-            self.request_approve_client.emit(self._pending_conn_id)
-
-    def _on_deny_clicked(self) -> None:
-        if self._pending_conn_id:
-            self.request_deny_client.emit(self._pending_conn_id)
-
-    def _on_kick_clicked(self) -> None:
-        cid = self._devices_combo.currentData()
-        if cid:
-            self.request_kick_client.emit(str(cid))
+        pass
 
     def set_interfaces(self, interfaces: List[NetworkInterface], bt_status: Optional[BluetoothStatus] = None) -> None:
         prev_ip = self.current_wifi_ip()
@@ -687,10 +751,10 @@ class DashboardWindow(QMainWindow):
             self._bt_status = bt_status
             if bt_status.pan_ip:
                 self._bt_badge.setText(f"● BLUETOOTH PAN CONNECTED · {bt_status.pan_ip}")
-                self._bt_badge.setStyleSheet("font-family: Consolas, monospace; font-size: 10px; font-weight: 700; color: #30D158;")
+                self._bt_badge.setStyleSheet("font-family: Consolas, monospace; font-size: 9.5px; font-weight: 700; color: #30D158;")
             else:
                 self._bt_badge.setText("● BLUETOOTH PAN: READY TO JOIN (NO WI-FI MODE)")
-                self._bt_badge.setStyleSheet("font-family: Consolas, monospace; font-size: 10px; font-weight: 700; color: #FFD60A;")
+                self._bt_badge.setStyleSheet("font-family: Consolas, monospace; font-size: 9.5px; font-weight: 700; color: #FFD60A;")
 
             prev_addr = self._bt_phone_combo.currentData()
             self._bt_phone_combo.blockSignals(True)
@@ -738,37 +802,26 @@ class DashboardWindow(QMainWindow):
             if not bt_ip:
                 self._qr_label.setPixmap(QPixmap())
                 self._qr_label.setText(
-                    "ANDROID / iPHONE BLUETOOTH\n\n"
-                    "1. On Phone: Turn ON\n"
-                    "   Bluetooth Tethering\n"
-                    "   (or iPhone Hotspot)\n\n"
-                    "2. Click ⚡ CONNECT BLUETOOTH\n"
-                    "   → Right-click Phone\n"
-                    "   → Connect using\n"
-                    "   → Access point"
+                    "ANDROID / iPHONE BT\n\n"
+                    "1. Turn ON Phone\n   Bluetooth Tethering\n"
+                    "2. Click ⚡ CONNECT\n   → Connect using\n   → Access point"
                 )
                 self._url_label.setText("Waiting for Bluetooth PAN IP...")
-                self._qr_footer_hint.setText(
-                    "Once joined, your Bluetooth QR code appears here automatically — works with Wi-Fi OFF!"
-                )
                 return
             tok_q = f"?token={self._session_token}" if self._session_token else ""
             url = f"https://{bt_ip}:{self._https_port}/{tok_q}"
-            self._qr_footer_hint.setText("Bluetooth PAN active! Scan to control PC over pure Bluetooth (Wi-Fi not needed).")
         elif self._active_tab == "trust":
             ip = self._bt_status.pan_ip or self.current_wifi_ip()
             if not ip:
                 return
             port = self._http_port if self._http_port else 8080
             url = f"http://{ip}:{port}/trust"
-            self._qr_footer_hint.setText("Scan to open the 1-tap Certificate Trust page & remove 'Not Secure' permanently.")
         else:
             ip = self.current_wifi_ip()
             if not ip:
                 return
             tok_q = f"?token={self._session_token}" if self._session_token else ""
             url = f"https://{ip}:{self._https_port}/{tok_q}"
-            self._qr_footer_hint.setText("Scan with phone camera. Click 'Generate New QR' anytime to revoke old sessions.")
 
         self._url_label.setText(url)
         try:
@@ -776,7 +829,7 @@ class DashboardWindow(QMainWindow):
             pix = QPixmap()
             pix.loadFromData(png_bytes)
             self._qr_label.setPixmap(
-                pix.scaled(194, 194, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                pix.scaled(166, 166, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             )
         except Exception as exc:
             self._qr_label.setText(f"QR Error:\n{exc}")
@@ -801,7 +854,7 @@ class DashboardWindow(QMainWindow):
                 "letter-spacing: 1.2px; padding: 7px 14px; border-radius: 13px; "
                 "background-color: #1A1A22; color: #9A9AA8; border: 1px solid #2A2A36;"
             )
-            self._activity_lbl.setText("Scan QR code on your phone to connect")
+            self._activity_lbl.setText(label if label != "Disconnected" else "Scan QR code on your phone to connect")
 
     def set_activity(self, text: str) -> None:
         self._activity_lbl.setText(text)

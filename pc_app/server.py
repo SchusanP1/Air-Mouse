@@ -231,22 +231,32 @@ class AirMouseServer(QObject):
             )
 
     def _emit_clients_snapshot(self) -> None:
-        approved = sorted((s for s in self._sessions.values() if s.approved), key=lambda x: x.device_num)
+        all_sessions = sorted(
+            (s for s in self._sessions.values() if s.device_num > 0),
+            key=lambda x: (0 if not x.approved else 1, x.device_num),
+        )
         items = [
             {
                 "conn_id": s.conn_id,
                 "device_num": s.device_num,
+                "device_name": s.device_name,
                 "label": f"#{s.device_num} · {s.device_name} · {s.peer_ip}",
                 "peer_ip": s.peer_ip,
+                "approved": s.approved,
             }
-            for s in approved
+            for s in all_sessions
         ]
         self.clients_list_changed.emit(items)
+        approved = [s for s in all_sessions if s.approved]
         if approved:
             nums = ", ".join(f"#{s.device_num}" for s in approved)
-            self.client_changed.emit(len(approved), f"Active: {nums} ({items[-1]['label']})")
+            self.client_changed.emit(len(approved), f"Active: {nums} ({approved[-1].device_name})")
         else:
-            self.client_changed.emit(0, "Disconnected")
+            pending_cnt = sum(1 for s in all_sessions if not s.approved)
+            if pending_cnt > 0:
+                self.client_changed.emit(0, f"{pending_cnt} device(s) waiting for Allow")
+            else:
+                self.client_changed.emit(0, "Disconnected")
 
     def _run_loop(self) -> None:
         self._loop = asyncio.new_event_loop()
@@ -549,6 +559,7 @@ class AirMouseServer(QObject):
             }))
             self.approval_requested.emit(sess.conn_id, f"#{sess.device_num} · {sess.device_name}", sess.peer_ip)
             self.activity_event.emit(f"Waiting Allow: #{sess.device_num} {sess.device_name}")
+            self._emit_clients_snapshot()
             return
 
         # Block ALL control packets until approved by PC!
