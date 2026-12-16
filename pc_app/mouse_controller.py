@@ -227,11 +227,22 @@ class MouseController:
         if not self.enabled or delta == 0:
             return
         with self._lock:
-            # Clamp delta to signed 32-bit DWORD representation
             wheel_data = ctypes.c_uint32(int(delta)).value
             inp = INPUT(
                 type=INPUT_MOUSE,
                 mi=MOUSEINPUT(0, 0, wheel_data, MOUSEEVENTF_WHEEL, 0, 0),
+            )
+            self._send_input(inp)
+
+    def scroll_horizontal(self, delta: int) -> None:
+        """Scroll horizontally (side scroll). Positive = right, negative = left."""
+        if not self.enabled or delta == 0:
+            return
+        with self._lock:
+            wheel_data = ctypes.c_uint32(int(delta)).value
+            inp = INPUT(
+                type=INPUT_MOUSE,
+                mi=MOUSEINPUT(0, 0, wheel_data, MOUSEEVENTF_HWHEEL, 0, 0),
             )
             self._send_input(inp)
 

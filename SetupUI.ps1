@@ -94,7 +94,7 @@ $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
         <Border x:Name="ProgressFill" HorizontalAlignment="Left" Width="0" CornerRadius="3" Background="#D71921"/>
       </Border>
 
-      <!-- Action Buttons -->
+      <!-- Action Buttons (Unified Install / Uninstall Manager) -->
       <Grid Grid.Row="4">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*"/>
@@ -102,9 +102,9 @@ $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
         </Grid.ColumnDefinitions>
         <TextBlock x:Name="FooterStatus" Text="Ready" Foreground="#888896" FontFamily="Consolas" FontSize="11" VerticalAlignment="Center"/>
         <StackPanel Grid.Column="1" Orientation="Horizontal">
-          <Button x:Name="SecondaryBtn" Content="CLOSE" MinWidth="96" Height="38" Margin="0,0,10,0"
-                  Background="#1A1A22" Foreground="#E4E4EC" BorderBrush="#2C2C38" BorderThickness="1"
-                  FontFamily="Consolas" FontSize="11.5" FontWeight="Bold" Cursor="Hand">
+          <Button x:Name="ModeSwitchBtn" Content="UNINSTALL" MinWidth="102" Height="38" Margin="0,0,10,0"
+                  Background="#1A1A22" Foreground="#FF6B72" BorderBrush="#3B2429" BorderThickness="1"
+                  FontFamily="Consolas" FontSize="11" FontWeight="Bold" Cursor="Hand">
             <Button.Template>
               <ControlTemplate TargetType="Button">
                 <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
@@ -114,7 +114,7 @@ $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
               </ControlTemplate>
             </Button.Template>
           </Button>
-          <Button x:Name="PrimaryBtn" Content="INSTALL NOW" MinWidth="156" Height="38"
+          <Button x:Name="PrimaryBtn" Content="INSTALL AIR MOUSE" MinWidth="164" Height="38"
                   Background="#D71921" Foreground="#FFFFFF" BorderBrush="#D71921" BorderThickness="1"
                   FontFamily="Consolas" FontSize="11.5" FontWeight="Bold" Cursor="Hand">
             <Button.Template>
@@ -149,33 +149,58 @@ $LogBox       = $window.FindName("LogBox")
 $ProgressFill = $window.FindName("ProgressFill")
 $FooterStatus = $window.FindName("FooterStatus")
 $PrimaryBtn   = $window.FindName("PrimaryBtn")
-$SecondaryBtn = $window.FindName("SecondaryBtn")
+$ModeSwitchBtn = $window.FindName("ModeSwitchBtn")
 
 $DragBar.Add_MouseLeftButtonDown({ $window.DragMove() })
 $CloseBtn.Add_Click({ $window.Close() })
-$SecondaryBtn.Add_Click({ $window.Close() })
 
 $stepControls = @($Step1, $Step2, $Step3, $Step4)
+$script:ActiveMode = $Mode
 
-if ($Mode -eq "Install") {
-    $TitleText.Text = "AIR MOUSE · INSTALLER"
-    $SubText.Text = "INSTALLS LOCALLY IN $AppDir · NETWORK SAFE"
-    $DescText.Text = "Installs the isolated Python runtime, PyQt6 multi-display overlay, local HTTPS Root CA certificate, and Desktop / Start Menu shortcuts. Your laptop's Wi-Fi, Bluetooth, and network settings will NOT be modified."
-    $PrimaryBtn.Content = "INSTALL AIR MOUSE"
-    $Step1.Text = "○  Stop any running Air Mouse session"
-    $Step2.Text = "○  Set up isolated local environment (.venv)"
-    $Step3.Text = "○  Generate local HTTPS Root CA & TLS certificate"
-    $Step4.Text = "○  Create Desktop & Start Menu shortcuts"
-} else {
-    $TitleText.Text = "AIR MOUSE · UNINSTALLER"
-    $SubText.Text = "CLEAN REMOVAL · NETWORK SETTINGS UNTOUCHED"
-    $DescText.Text = "Stops any running Air Mouse server immediately, closes all ports, and removes Desktop & Start Menu shortcuts, local .venv packages, certificates, and caches. Your Wi-Fi, Bluetooth, and network remain untouched."
-    $PrimaryBtn.Content = "UNINSTALL NOW"
-    $Step1.Text = "○  Stop running Air Mouse server & close ports"
-    $Step2.Text = "○  Remove Desktop & Start Menu shortcuts"
-    $Step3.Text = "○  Remove local virtual environment (.venv)"
-    $Step4.Text = "○  Remove generated certificates & caches"
+function Apply-ModeLabels {
+    if ($script:ActiveMode -eq "Install") {
+        $TitleText.Text = "AIR MOUSE · SETUP"
+        $SubText.Text = "INSTALL / UPDATE IN $AppDir · NETWORK SAFE"
+        $DescText.Text = "Installs the isolated Python runtime, PyQt6 multi-display overlay, local HTTPS Root CA certificate, and Start Menu / Desktop shortcuts. Your laptop's Wi-Fi, Bluetooth, and network settings will NOT be modified."
+        $PrimaryBtn.Content = if (Test-Path (Join-Path $AppDir ".venv")) { "REPAIR / UPDATE" } else { "INSTALL AIR MOUSE" }
+        $PrimaryBtn.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#D71921"))
+        $PrimaryBtn.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#FFFFFF"))
+        $ModeSwitchBtn.Content = "UNINSTALL"
+        $Step1.Text = "○  Stop any running Air Mouse session"
+        $Step2.Text = "○  Set up isolated local environment (.venv)"
+        $Step3.Text = "○  Generate local HTTPS Root CA & TLS certificate"
+        $Step4.Text = "○  Create Desktop & Start Menu shortcuts"
+    } else {
+        $TitleText.Text = "AIR MOUSE · UNINSTALL"
+        $SubText.Text = "CLEAN REMOVAL · NETWORK SETTINGS UNTOUCHED"
+        $DescText.Text = "Stops any running Air Mouse server immediately, closes all ports, and removes Desktop & Start Menu shortcuts, local .venv packages, certificates, and caches. Your Wi-Fi, Bluetooth, and network remain untouched."
+        $PrimaryBtn.Content = "CONFIRM UNINSTALL"
+        $PrimaryBtn.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#D71921"))
+        $PrimaryBtn.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#FFFFFF"))
+        $ModeSwitchBtn.Content = "← INSTALL"
+        $Step1.Text = "○  Stop running Air Mouse server & close ports"
+        $Step2.Text = "○  Remove Desktop & Start Menu shortcuts"
+        $Step3.Text = "○  Remove local virtual environment (.venv)"
+        $Step4.Text = "○  Remove generated certificates & caches"
+    }
+    if ($script:state) {
+        $script:state.finished = $false
+        $script:state.success = $false
+        $script:state.pct = 0
+        $script:state.footer = "Ready"
+        $script:state.stepText = @($Step1.Text, $Step2.Text, $Step3.Text, $Step4.Text)
+        $script:state.stepStat = @("idle", "idle", "idle", "idle")
+    }
 }
+
+Apply-ModeLabels
+
+$ModeSwitchBtn.Add_Click({
+    if ($script:state.running) { return }
+    $script:ActiveMode = if ($script:ActiveMode -eq "Install") { "Uninstall" } else { "Install" }
+    Apply-ModeLabels
+    Update-UI
+})
 
 $script:state = [hashtable]::Synchronized(@{
     running  = $false
@@ -215,14 +240,14 @@ function Update-UI {
     if ($script:state.finished) {
         $script:timer.Stop()
         $PrimaryBtn.IsEnabled = $true
-        $SecondaryBtn.IsEnabled = $true
+        $ModeSwitchBtn.IsEnabled = $true
         if ($script:state.success) {
-            if ($Mode -eq "Install") {
+            if ($script:ActiveMode -eq "Install") {
                 $PrimaryBtn.Content = "LAUNCH AIR MOUSE ▶"
                 $PrimaryBtn.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#30D158"))
                 $PrimaryBtn.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#08080A"))
             } else {
-                $PrimaryBtn.Content = "DONE"
+                $PrimaryBtn.Content = "CLOSE"
                 $PrimaryBtn.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#F4F4F6"))
                 $PrimaryBtn.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString("#08080A"))
             }
@@ -238,15 +263,10 @@ $script:timer.Add_Tick({ Update-UI })
 
 $PrimaryBtn.Add_Click({
     if ($script:state.finished -and $script:state.success) {
-        if ($Mode -eq "Install") {
+        if ($script:ActiveMode -eq "Install") {
             $exe = Join-Path $AppDir "Air Mouse.exe"
             if (Test-Path $exe) {
                 Start-Process -FilePath $exe -WorkingDirectory $AppDir
-            } else {
-                $launcher = Join-Path $AppDir "Launch Air Mouse.bat"
-                if (Test-Path $launcher) {
-                    Start-Process -FilePath $launcher -WorkingDirectory $AppDir -WindowStyle Hidden
-                }
             }
         }
         $window.Close()
@@ -260,7 +280,7 @@ $PrimaryBtn.Add_Click({
     $script:state.pct = 5
     $script:state.logs.Clear()
     $PrimaryBtn.IsEnabled = $false
-    $SecondaryBtn.IsEnabled = $false
+    $ModeSwitchBtn.IsEnabled = $false
     $script:timer.Start()
 
     $ps = [powershell]::Create()
@@ -466,7 +486,7 @@ $PrimaryBtn.Add_Click({
             $st.running = $false
             $st.finished = $true
         }
-    }).AddArgument($AppDir).AddArgument($Mode).AddArgument($script:state)
+    }).AddArgument($AppDir).AddArgument($script:ActiveMode).AddArgument($script:state)
 
     $null = $ps.BeginInvoke()
 })

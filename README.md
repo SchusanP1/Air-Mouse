@@ -1,6 +1,6 @@
-# AIR MOUSE — Wireless Gyro Pointer, Multi-Display Whiteboard & Presenter
+# AirMouse — Control PC Mouse with Phone (iPhone & Android) via Gyro, Wi-Fi & Bluetooth
 
-Turn any **iPhone** or **Android** phone into a low-latency wireless **Air Mouse, Laser Pointer, Multi-Display Whiteboard, and Live Screen Keyboard** for Windows — over **Wi-Fi** or **Bluetooth (no Wi-Fi needed)**.
+Turn any **iPhone** or **Android** phone into an ultra-low-latency wireless **Air Mouse, Touch Controller, Multi-Display Whiteboard, Laser Pointer, 2D Scroller, and Live Screen Keyboard** for Windows — over **Wi-Fi** or **Bluetooth (no Wi-Fi needed)**.
 
 ![Air Mouse Desktop Companion](assets/screenshots/desktop-companion.png)
 
@@ -10,14 +10,14 @@ Turn any **iPhone** or **Android** phone into a low-latency wireless **Air Mouse
 
 ## One-Click Installation (Windows 10 / 11)
 
-1. Download **`AirMouse-Setup.exe`** from this repository.
-2. Double-click **`AirMouse-Setup.exe`** and click **`INSTALL AIR MOUSE`**.
+1. Download **[Air Mouse Setup.exe](https://github.com/SchusanP1/Air-Mouse/releases/latest/download/Air.Mouse.Setup.exe)** (or download `Air Mouse Setup.exe` directly from the repo files).
+2. Double-click **`Air Mouse Setup.exe`** and click **`INSTALL AIR MOUSE`**.
    - Automatically extracts into `%LOCALAPPDATA%\Air Mouse` (no manual file copying).
    - Sets up an isolated Python 3.12 environment (`.venv`) and installs all dependencies automatically.
    - Generates a local HTTPS Root CA certificate for your LAN/Bluetooth IPs.
    - Creates Start Menu & Desktop shortcuts so you can search **`Air Mouse`** in Windows Start and pin it to your Taskbar.
    - **Never modifies your Windows Wi-Fi, Bluetooth, DNS, or network settings.**
-3. To remove everything cleanly at any time, run **`Uninstall Air Mouse.exe`** inside the Air Mouse folder.
+3. To repair, update, or cleanly uninstall everything at any time, open **`Air Mouse Setup.exe`** and click **`UNINSTALL`**.
 
 ---
 
@@ -36,6 +36,7 @@ Turn any **iPhone** or **Android** phone into a low-latency wireless **Air Mouse
   - Drag and drop tiles to rearrange buttons or reorder sections, and shrink into a smooth GPU-accelerated draggable One-Hand thumb console.
 - **Per-Phone Saved Profiles**: Each connected phone (e.g., iPhone and Android) automatically keeps its own sensitivity, gyro axes, tile layout, theme (**Nothing UI** / **iPhone Glass**), and one-hand settings across QR rescans and IP changes.
 - **Fullscreen Mode (`⛶`)**: Auto-enters fullscreen on Android Chrome (and supports bar-free PWA *Add to Home Screen* on iOS & Android) to hide browser search bars.
+- **2D Touch & Gyro Scroll + Full iPhone & Android Haptics**: Press & hold **Recenter** to scroll vertically and horizontally (side scroll) by swiping your finger OR tilting your phone, with tactile iPhone Taptic Engine & Android haptic feedback across the entire UI.
 - **Session Security & Approval Gate**:
   - Click **`↻ GENERATE NEW QR (REVOKE OLD)`** to immediately invalidate old QR codes and disconnect devices.
   - Click **`✕ REMOVE`** on any connected phone — if it tries to reconnect, your PC prompts **`✓ ACCEPT` / `✕ DENY`** before allowing control.

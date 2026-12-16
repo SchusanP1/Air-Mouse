@@ -11,7 +11,7 @@
 
   const moveBuf = new ArrayBuffer(10);
   const moveView = new DataView(moveBuf);
-  const scrollBuf = new ArrayBuffer(3);
+  const scrollBuf = new ArrayBuffer(5);
   const scrollView = new DataView(scrollBuf);
 
   const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
@@ -132,7 +132,8 @@
     lastOrientBeta: null,
     receivedRotationRate: false,
     scrollHolding: false,
-    scrollAccum: 0,
+    scrollAccumY: 0,
+    scrollAccumX: 0,
     pendingDx: 0,
     pendingDy: 0,
 
@@ -250,9 +251,10 @@
     quitServerBtn: document.getElementById("quitServerBtn"),
 
     toast: document.getElementById("toast"),
+    iosHapticLabel: document.getElementById("iosHapticLabel"),
   };
 
-  // ---------- Helpers ----------
+  // ---------- Helpers + Whole-UI iPhone Taptic Engine & Android Haptics ----------
   let toastTimer = null;
   function showToast(msg) {
     el.toast.textContent = msg;
@@ -261,9 +263,29 @@
     toastTimer = setTimeout(() => el.toast.classList.remove("show"), 1550);
   }
 
-  function haptic(ms = 12) {
-    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_) {}
+  let _lastHapticTs = 0;
+  function haptic(ms = 12, force = false) {
+    const now = performance.now();
+    if (!force && now - _lastHapticTs < 28) return;
+    _lastHapticTs = now;
+    try {
+      if (isIOS && el.iosHapticLabel) {
+        // Real iPhone Taptic Engine pulse via Safari 17.4+ native checkbox switch
+        el.iosHapticLabel.click();
+        return;
+      }
+      if (navigator.vibrate) {
+        navigator.vibrate(ms);
+      }
+    } catch (_) {}
   }
+
+  // Whole-UI automatic tactile haptic on every button tap/slider interaction
+  document.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button, .swatch, .tool-chip, .seg-btn, .pill-btn, .tool-pill-btn, .oh-mini-btn, .kbd-sz, .eb-btn, .sec-move-btn")) {
+      haptic(10);
+    }
+  }, { passive: true });
 
   function detectDeviceName() {
     return state.deviceName || detectDeviceModel();
@@ -807,12 +829,13 @@
     return true;
   }
 
-  function sendBinaryScroll(delta) {
+  function sendBinaryScroll(dy, dx = 0) {
     const ws = state.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > 1024) return;
     scrollView.setUint8(0, OP_SCROLL);
-    scrollView.setInt16(1, Math.max(-32767, Math.min(32767, delta | 0)), true);
+    scrollView.setInt16(1, Math.max(-32767, Math.min(32767, dy | 0)), true);
+    scrollView.setInt16(3, Math.max(-32767, Math.min(32767, dx | 0)), true);
     ws.send(scrollBuf);
   }
 
@@ -1114,11 +1137,29 @@
 
     if (state.swapXY) { const tmp = yawRate; yawRate = pitchRate; pitchRate = tmp; }
 
+    // While holding RECENTER: 2D Gyro Scroll (Up/Down tilt = vertical, Left/Right tilt = side scroll!)
     if (state.scrollHolding) {
-      if (Math.abs(pitchRate) > 3.0) {
-        state.scrollAccum += pitchRate * dt * 14 * state.sensitivity;
-        const step = Math.trunc(state.scrollAccum);
-        if (Math.abs(step) >= 18) { state.scrollAccum -= step; sendBinaryScroll(step); }
+      let sendY = 0;
+      let sendX = 0;
+      if (Math.abs(pitchRate) > 2.4) {
+        state.scrollAccumY += pitchRate * dt * 16 * state.sensitivity;
+        const stepY = Math.trunc(state.scrollAccumY);
+        if (Math.abs(stepY) >= 22) {
+          state.scrollAccumY -= stepY;
+          sendY = stepY;
+        }
+      }
+      if (Math.abs(yawRate) > 2.4) {
+        state.scrollAccumX += (state.invertX ? 1 : -1) * yawRate * dt * 16 * state.sensitivity;
+        const stepX = Math.trunc(state.scrollAccumX);
+        if (Math.abs(stepX) >= 22) {
+          state.scrollAccumX -= stepX;
+          sendX = stepX;
+        }
+      }
+      if (sendY !== 0 || sendX !== 0) {
+        sendBinaryScroll(sendY, sendX);
+        if (performance.now() - _lastHapticTs > 95) haptic(8, true);
       }
       return;
     }
@@ -1407,22 +1448,106 @@
     },
   });
 
-  bindTapHold(el.btnExtra1, {
-    holdMs: 260,
-    onTap: () => {
+  // ---------- EXTRA BUTTON 1: RECENTER (Tap) / 2D TOUCH + GYRO SCROLL (Hold) ----------
+  let recPointerId = null;
+  let recHoldTimer = null;
+  let recStartX = 0, recStartY = 0, recLastX = 0, recLastY = 0;
+  let recTouchAccX = 0, recTouchAccY = 0;
+  let recScrollHapticTs = 0;
+
+  function activateRecenterScroll() {
+    if (state.scrollHolding) return;
+    state.scrollHolding = true;
+    state.scrollAccumX = 0;
+    state.scrollAccumY = 0;
+    recTouchAccX = 0;
+    recTouchAccY = 0;
+    el.btnExtra1.classList.add("active");
+    haptic(22, true);
+    showToast("SCROLL ON · SWIPE OR TILT ↕ ↔");
+  }
+
+  el.btnExtra1.addEventListener("pointerdown", (e) => {
+    if (state.editMode) return;
+    e.preventDefault();
+    if (recPointerId !== null) return;
+    recPointerId = e.pointerId;
+    try { el.btnExtra1.setPointerCapture(e.pointerId); } catch (_) {}
+    recStartX = recLastX = e.clientX;
+    recStartY = recLastY = e.clientY;
+    el.btnExtra1.classList.add("pressed");
+    clearTimeout(recHoldTimer);
+    recHoldTimer = setTimeout(activateRecenterScroll, 220);
+  });
+
+  el.btnExtra1.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== recPointerId) return;
+    e.preventDefault();
+    const dx = e.clientX - recLastX;
+    const dy = e.clientY - recLastY;
+    recLastX = e.clientX;
+    recLastY = e.clientY;
+
+    if (!state.scrollHolding) {
+      if (Math.hypot(e.clientX - recStartX, e.clientY - recStartY) >= 7) {
+        clearTimeout(recHoldTimer);
+        activateRecenterScroll();
+      } else {
+        return;
+      }
+    }
+
+    // Touch 2D scroll while holding RECENTER:
+    // Finger moving UP/DOWN -> vertical scroll; Finger swiping LEFT/RIGHT -> horizontal side scroll!
+    recTouchAccY += -dy * 5.2 * state.sensitivity;
+    recTouchAccX += dx * 5.2 * state.sensitivity;
+
+    let sy = 0, sx = 0;
+    if (Math.abs(recTouchAccY) >= 24) {
+      sy = Math.trunc(recTouchAccY);
+      recTouchAccY -= sy;
+    }
+    if (Math.abs(recTouchAccX) >= 24) {
+      sx = Math.trunc(recTouchAccX);
+      recTouchAccX -= sx;
+    }
+
+    if (sy !== 0 || sx !== 0) {
+      sendBinaryScroll(sy, sx);
+      const now = performance.now();
+      if (now - recScrollHapticTs > 72) {
+        recScrollHapticTs = now;
+        haptic(8, true);
+      }
+    }
+  });
+
+  const endRecenter = (e, cancelled) => {
+    if (e.pointerId !== recPointerId) return;
+    recPointerId = null;
+    clearTimeout(recHoldTimer);
+    el.btnExtra1.classList.remove("pressed");
+    el.btnExtra1.classList.remove("active");
+
+    if (state.scrollHolding) {
+      state.scrollHolding = false;
+      state.scrollAccumX = 0;
+      state.scrollAccumY = 0;
+      haptic(14, true); // Crisp release haptic so user feels scroll stop!
+      return;
+    }
+
+    if (!cancelled) {
       sendJson({ type: "recenter" });
       state.lastOrientAlpha = null;
       state.lastOrientBeta = null;
+      haptic(14, true);
       showToast("CURSOR RECENTERED");
-    },
-    onHold: () => {
-      state.scrollHolding = true;
-      state.scrollAccum = 0;
-      el.btnExtra1.classList.add("active");
-      showToast("TILT PHONE TO SCROLL");
-    },
-    onUp: () => { state.scrollHolding = false; el.btnExtra1.classList.remove("active"); },
-  });
+    }
+  };
+
+  el.btnExtra1.addEventListener("pointerup", (e) => endRecenter(e, false));
+  el.btnExtra1.addEventListener("pointercancel", (e) => endRecenter(e, true));
 
   bindTapHold(el.btnExtra2, {
     holdMs: 420,

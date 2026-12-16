@@ -256,7 +256,7 @@
               <span class="extra-icon">◎</span>
               <div class="extra-text">
                 <span class="extra-title">RECENTER</span>
-                <span class="extra-sub">HOLD + TILT SCROLL</span>
+                <span class="extra-sub">HOLD: SWIPE/TILT SCROLL</span>
               </div>
             </button>
 
@@ -404,6 +404,11 @@
       </div>
     </div>
   </div>
+
+  <!-- Hidden iOS Safari 17.4+ Taptic Engine Switch for real hardware haptics on iPhone -->
+  <label id="iosHapticLabel" aria-hidden="true" style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;">
+    <input type="checkbox" switch id="iosHapticSwitch" tabindex="-1" />
+  </label>
 
   <div class="toast" id="toast"></div>
   <script src="/app.js"></script>

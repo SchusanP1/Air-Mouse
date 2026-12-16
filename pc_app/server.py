@@ -30,7 +30,7 @@ from .network_utils import build_ios_mobileconfig
 from .profiles import ProfileStore
 
 OP_MOVE = 0x01       # <BffB : opcode, dx(f32), dy(f32), flags(u8: bit0=airDraw)
-OP_SCROLL = 0x03     # <Bh   : opcode, delta(i16)
+OP_SCROLL = 0x03     # <Bhh  : opcode, dy(i16 vertical), dx(i16 horizontal) [legacy <Bh also supported]
 
 
 @dataclass
@@ -491,11 +491,17 @@ class AirMouseServer(QObject):
             self.stroke_queue.append(("phone_move", (dx, dy, air_draw)))
             return
 
-        if op == OP_SCROLL and len(raw) >= 3:
-            if not self.allow_clicking:
-                return
-            (delta,) = struct.unpack_from("<h", raw, 1)
-            self.mouse.scroll(delta)
+        if op == OP_SCROLL:
+            if len(raw) >= 5:
+                dy, dx = struct.unpack_from("<hh", raw, 1)
+                if dy != 0:
+                    self.mouse.scroll(dy)
+                if dx != 0:
+                    self.mouse.scroll_horizontal(dx)
+            elif len(raw) >= 3:
+                (dy,) = struct.unpack_from("<h", raw, 1)
+                if dy != 0:
+                    self.mouse.scroll(dy)
             return
 
     async def _dispatch_json(self, sess: ClientSession, data: Dict[str, Any], token_valid: bool) -> None:
@@ -609,9 +615,12 @@ class AirMouseServer(QObject):
             return
 
         if mtype == "scroll":
-            if not self.allow_clicking:
-                return
-            self.mouse.scroll(int(data.get("delta", 0)))
+            dy = int(data.get("delta", data.get("dy", 0)))
+            dx = int(data.get("dx", 0))
+            if dy != 0:
+                self.mouse.scroll(dy)
+            if dx != 0:
+                self.mouse.scroll_horizontal(dx)
             return
 
         if mtype == "recenter":
