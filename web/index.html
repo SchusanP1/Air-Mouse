@@ -26,60 +26,58 @@
         <button class="oh-mini-btn oh-exit" id="ohExitBtn" type="button" title="Exit One-Hand Mode">⤢</button>
       </div>
 
-      <!-- Minimal Header Bar -->
+      <!-- Minimal 2-Row Header (Zero Overlap on Any Screen Width) -->
       <header class="topbar">
-        <div class="brand">
-          <span class="status-dot" id="connDot"></span>
-          <div class="brand-text">
-            <span class="brand-name">AIR MOUSE</span>
-            <span class="brand-meta" id="connLabel">CONNECTING...</span>
+        <div class="topbar-row1">
+          <div class="brand">
+            <span class="status-dot" id="connDot"></span>
+            <div class="brand-text">
+              <span class="brand-name">AIR MOUSE</span>
+              <span class="brand-meta" id="connLabel">CONNECTING...</span>
+            </div>
+          </div>
+
+          <div class="top-primary-pills">
+            <button class="pill-btn" id="gyroToggleBtn" type="button" aria-label="Toggle Gyroscope">
+              <span class="pill-dot" id="gyroDot"></span>
+              <span id="gyroBtnText">GYRO</span>
+            </button>
+            <button class="pill-btn" id="allowClickTopBtn" type="button" aria-label="Toggle Allow Clicking" title="Allow clicking apps behind whiteboard">
+              <span id="allowClickTopText">CLICK OFF</span>
+            </button>
           </div>
         </div>
 
-        <div class="top-actions">
-          <button class="pill-btn" id="gyroToggleBtn" type="button" aria-label="Toggle Gyroscope">
-            <span class="pill-dot" id="gyroDot"></span>
-            <span id="gyroBtnText">GYRO</span>
-          </button>
-          <button class="pill-btn" id="allowClickTopBtn" type="button" aria-label="Toggle Allow Clicking" title="Allow clicking apps behind whiteboard">
-            <span id="allowClickTopText">CLICK OFF</span>
-          </button>
-          <button class="pill-btn" id="oneHandBtn" type="button" aria-label="One-Hand Mode">
+        <div class="topbar-row2">
+          <button class="tool-pill-btn" id="oneHandBtn" type="button" aria-label="One-Hand Mode" title="One-Hand Mode">
             <span>1H</span>
           </button>
-          <!-- FULLSCREEN BUTTON (Hides browser search/URL bar) -->
-          <button class="icon-btn" id="fullscreenBtn" type="button" aria-label="Fullscreen Mode" title="Fullscreen Mode">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <button class="tool-pill-btn" id="fullscreenBtn" type="button" aria-label="Fullscreen Mode" title="Fullscreen">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="15 3 21 3 21 9"></polyline>
               <polyline points="9 21 3 21 3 15"></polyline>
               <line x1="21" y1="3" x2="14" y2="10"></line>
               <line x1="3" y1="21" x2="10" y2="14"></line>
             </svg>
           </button>
-          <!-- KEYBOARD BUTTON (Types live text directly at exact laptop cursor position) -->
-          <button class="icon-btn" id="keyboardBtn" type="button" aria-label="Type on Screen" title="Type on Screen">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <button class="tool-pill-btn" id="keyboardBtn" type="button" aria-label="Type on Screen" title="Type on Screen">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
               <line x1="6" y1="9" x2="6.01" y2="9"></line>
               <line x1="10" y1="9" x2="10.01" y2="9"></line>
               <line x1="14" y1="9" x2="14.01" y2="9"></line>
               <line x1="18" y1="9" x2="18.01" y2="9"></line>
-              <line x1="6" y1="13" x2="6.01" y2="13"></line>
-              <line x1="10" y1="13" x2="10.01" y2="13"></line>
-              <line x1="14" y1="13" x2="14.01" y2="13"></line>
-              <line x1="18" y1="13" x2="18.01" y2="13"></line>
-              <line x1="8" y1="16.5" x2="16" y2="16.5"></line>
+              <line x1="8" y1="15.5" x2="16" y2="15.5"></line>
             </svg>
           </button>
-          <!-- EDIT LAYOUT BUTTON (Drag & rearrange tiles and sections freely) -->
-          <button class="icon-btn" id="editLayoutBtn" type="button" aria-label="Edit Layout" title="Edit Layout">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <button class="tool-pill-btn" id="editLayoutBtn" type="button" aria-label="Edit Layout" title="Edit Layout">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
             </svg>
           </button>
-          <button class="icon-btn" id="settingsBtn" type="button" aria-label="Settings" title="Settings">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <button class="tool-pill-btn" id="settingsBtn" type="button" aria-label="Settings" title="Settings">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
@@ -281,121 +279,128 @@
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <span class="sheet-title">PEN &amp; LASER OPTIONS</span>
-        <button class="sheet-close" id="closePenSheet" type="button">DONE</button>
+        <button class="sheet-close" id="closePenSheet" type="button">← BACK</button>
       </div>
-
-      <div class="sheet-section">
-        <span class="sheet-label">ACTIVE CURSOR TOOL</span>
-        <div class="tool-grid" id="toolGrid">
-          <button class="tool-chip active" data-tool="pen" type="button">
-            <span class="tool-glyph">✒</span><span>PEN</span>
-          </button>
-          <button class="tool-chip" data-tool="marker" type="button">
-            <span class="tool-glyph">🖍</span><span>MARKER</span>
-          </button>
-          <button class="tool-chip" data-tool="highlighter" type="button">
-            <span class="tool-glyph">▮</span><span>HIGHLIGHT</span>
-          </button>
-          <button class="tool-chip" data-tool="laser" type="button">
-            <span class="tool-glyph">✦</span><span>LASER</span>
-          </button>
-          <button class="tool-chip" data-tool="calligraphy" type="button">
-            <span class="tool-glyph">〰</span><span>BRUSH</span>
-          </button>
+      <div class="sheet-body">
+        <div class="sheet-section">
+          <span class="sheet-label">ACTIVE CURSOR TOOL</span>
+          <div class="tool-grid" id="toolGrid">
+            <button class="tool-chip active" data-tool="pen" type="button">
+              <span class="tool-glyph">✒</span><span>PEN</span>
+            </button>
+            <button class="tool-chip" data-tool="marker" type="button">
+              <span class="tool-glyph">🖍</span><span>MARKER</span>
+            </button>
+            <button class="tool-chip" data-tool="highlighter" type="button">
+              <span class="tool-glyph">▮</span><span>HIGHLIGHT</span>
+            </button>
+            <button class="tool-chip" data-tool="laser" type="button">
+              <span class="tool-glyph">✦</span><span>LASER</span>
+            </button>
+            <button class="tool-chip" data-tool="calligraphy" type="button">
+              <span class="tool-glyph">〰</span><span>BRUSH</span>
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div class="sheet-section">
-        <span class="sheet-label">INK / LASER / TEXT COLOR</span>
-        <div class="color-row" id="colorRow">
-          <button class="swatch active" data-color="#FF2A2A" style="--sw:#FF2A2A" type="button" aria-label="Red"></button>
-          <button class="swatch" data-color="#FFFFFF" style="--sw:#FFFFFF" type="button" aria-label="White"></button>
-          <button class="swatch" data-color="#FFD60A" style="--sw:#FFD60A" type="button" aria-label="Yellow"></button>
-          <button class="swatch" data-color="#0A84FF" style="--sw:#0A84FF" type="button" aria-label="Blue"></button>
-          <button class="swatch" data-color="#30D158" style="--sw:#30D158" type="button" aria-label="Green"></button>
-          <button class="swatch" data-color="#BF5AF2" style="--sw:#BF5AF2" type="button" aria-label="Violet"></button>
-          <button class="swatch" data-color="#111114" style="--sw:#111114" type="button" aria-label="Black"></button>
+        <div class="sheet-section">
+          <span class="sheet-label">INK / LASER / TEXT COLOR</span>
+          <div class="color-row" id="colorRow">
+            <button class="swatch active" data-color="#FF2A2A" style="--sw:#FF2A2A" type="button" aria-label="Red"></button>
+            <button class="swatch" data-color="#FFFFFF" style="--sw:#FFFFFF" type="button" aria-label="White"></button>
+            <button class="swatch" data-color="#FFD60A" style="--sw:#FFD60A" type="button" aria-label="Yellow"></button>
+            <button class="swatch" data-color="#0A84FF" style="--sw:#0A84FF" type="button" aria-label="Blue"></button>
+            <button class="swatch" data-color="#30D158" style="--sw:#30D158" type="button" aria-label="Green"></button>
+            <button class="swatch" data-color="#BF5AF2" style="--sw:#BF5AF2" type="button" aria-label="Violet"></button>
+            <button class="swatch" data-color="#111114" style="--sw:#111114" type="button" aria-label="Black"></button>
+          </div>
         </div>
-      </div>
 
-      <div class="sheet-section">
-        <div class="sheet-row-between">
-          <span class="sheet-label">STROKE SIZE</span>
-          <span class="sheet-val" id="widthVal">5 px</span>
+        <div class="sheet-section">
+          <div class="sheet-row-between">
+            <span class="sheet-label">STROKE SIZE</span>
+            <span class="sheet-val" id="widthVal">5 px</span>
+          </div>
+          <input class="range-input" id="widthSlider" type="range" min="2" max="18" step="1" value="5" />
         </div>
-        <input class="range-input" id="widthSlider" type="range" min="2" max="18" step="1" value="5" />
       </div>
     </div>
   </div>
 
-  <!-- SETTINGS SHEET -->
+  <!-- SETTINGS SHEET (Pinned Header + Scrollable Body + Sticky Back Button) -->
   <div class="sheet-backdrop" id="settingsBackdrop">
     <div class="sheet" id="settingsSheet" role="dialog" aria-label="Settings">
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <span class="sheet-title">SETTINGS</span>
-        <button class="sheet-close" id="closeSettingsSheet" type="button">DONE</button>
+        <button class="sheet-close" id="closeSettingsSheet" type="button">← BACK</button>
       </div>
 
-      <div class="sheet-section">
-        <div class="sheet-row-between">
-          <span class="sheet-label">GYRO &amp; JOYSTICK SPEED</span>
-          <span class="sheet-val" id="sensVal">1.0x</span>
+      <div class="sheet-body">
+        <div class="sheet-section">
+          <div class="sheet-row-between">
+            <span class="sheet-label">GYRO &amp; PAD SPEED</span>
+            <span class="sheet-val" id="sensVal">1.0x</span>
+          </div>
+          <input class="range-input" id="sensSlider" type="range" min="0.4" max="2.6" step="0.1" value="1.0" />
         </div>
-        <input class="range-input" id="sensSlider" type="range" min="0.4" max="2.6" step="0.1" value="1.0" />
-      </div>
 
-      <div class="sheet-section">
-        <span class="sheet-label">GYRO ORIENTATION &amp; AXES</span>
-        <div class="seg-control three">
-          <button class="seg-btn" id="invertXBtn" type="button">INV X: OFF</button>
-          <button class="seg-btn" id="invertYBtn" type="button">INV Y: OFF</button>
-          <button class="seg-btn" id="swapXYBtn" type="button">SWAP: OFF</button>
+        <div class="sheet-section">
+          <span class="sheet-label">GYRO ORIENTATION &amp; AXES</span>
+          <div class="seg-control three">
+            <button class="seg-btn" id="invertXBtn" type="button">INV X: OFF</button>
+            <button class="seg-btn" id="invertYBtn" type="button">INV Y: OFF</button>
+            <button class="seg-btn" id="swapXYBtn" type="button">SWAP: OFF</button>
+          </div>
+        </div>
+
+        <div class="sheet-section">
+          <span class="sheet-label">LAPTOP SCREEN BACKDROP</span>
+          <div class="seg-control three">
+            <button class="seg-btn active" data-backdrop="transparent" type="button">OVER APPS</button>
+            <button class="seg-btn" data-backdrop="frosted_dark" type="button">DARK</button>
+            <button class="seg-btn" data-backdrop="whiteboard" type="button">WHITE</button>
+          </div>
+        </div>
+
+        <div class="sheet-section">
+          <span class="sheet-label">APPEARANCE &amp; ONE-HAND</span>
+          <div class="seg-control three">
+            <button class="seg-btn active" data-set-theme="nothing" type="button">NOTHING</button>
+            <button class="seg-btn" data-set-theme="iphone" type="button">iPHONE</button>
+            <button class="seg-btn" id="settingsOneHandBtn" type="button">1-HAND: OFF</button>
+          </div>
+        </div>
+
+        <div class="sheet-section">
+          <span class="sheet-label">WHITEBOARD PROTECTION (APP CLICKS)</span>
+          <button class="seg-btn" id="settingsAllowClickBtn" style="width:100%" type="button">ALLOW CLICKING APPS: OFF (WHITEBOARD ONLY)</button>
+        </div>
+
+        <div class="sheet-section">
+          <span class="sheet-label">PHONE PROFILE &amp; SAVED SETTINGS</span>
+          <div class="profile-save-row">
+            <input class="profile-name-input" id="phoneNameInput" type="text" maxlength="28" placeholder="Phone Name (e.g. iPhone / Nothing)" />
+            <button class="save-prof-btn" id="saveSettingsBtn" type="button">SAVE SETTINGS</button>
+          </div>
+        </div>
+
+        <div class="sheet-section">
+          <span class="sheet-label">FULLSCREEN (HIDE BROWSER BAR)</span>
+          <div class="seg-control">
+            <button class="seg-btn active" id="autoFsBtn" type="button">AUTO FULLSCREEN: ON</button>
+            <button class="seg-btn" id="settingsFsNowBtn" type="button">ENTER FULLSCREEN ⛶</button>
+          </div>
+        </div>
+
+        <div class="sheet-section">
+          <span class="sheet-label">SECURITY · PC SERVER</span>
+          <button class="danger-btn" id="quitServerBtn" type="button">⏻ QUIT &amp; STOP PC SERVER</button>
         </div>
       </div>
 
-      <div class="sheet-section">
-        <span class="sheet-label">LAPTOP SCREEN BACKDROP</span>
-        <div class="seg-control three">
-          <button class="seg-btn active" data-backdrop="transparent" type="button">OVER APPS</button>
-          <button class="seg-btn" data-backdrop="frosted_dark" type="button">DARK</button>
-          <button class="seg-btn" data-backdrop="whiteboard" type="button">WHITE</button>
-        </div>
-      </div>
-
-      <div class="sheet-section">
-        <span class="sheet-label">APPEARANCE &amp; ONE-HAND</span>
-        <div class="seg-control three">
-          <button class="seg-btn active" data-set-theme="nothing" type="button">NOTHING</button>
-          <button class="seg-btn" data-set-theme="iphone" type="button">iPHONE</button>
-          <button class="seg-btn" id="settingsOneHandBtn" type="button">1-HAND: OFF</button>
-        </div>
-      </div>
-
-      <div class="sheet-section">
-        <span class="sheet-label">WHITEBOARD PROTECTION (APP CLICKS)</span>
-        <button class="seg-btn" id="settingsAllowClickBtn" style="width:100%" type="button">ALLOW CLICKING APPS: OFF (WHITEBOARD ONLY)</button>
-      </div>
-
-      <div class="sheet-section">
-        <span class="sheet-label">PHONE PROFILE &amp; SAVED SETTINGS</span>
-        <div class="profile-save-row">
-          <input class="profile-name-input" id="phoneNameInput" type="text" maxlength="28" placeholder="Phone Name (e.g. iPhone / Nothing)" />
-          <button class="save-prof-btn" id="saveSettingsBtn" type="button">SAVE SETTINGS</button>
-        </div>
-      </div>
-
-      <div class="sheet-section">
-        <span class="sheet-label">FULLSCREEN (HIDE BROWSER BAR)</span>
-        <div class="seg-control">
-          <button class="seg-btn active" id="autoFsBtn" type="button">AUTO FULLSCREEN: ON</button>
-          <button class="seg-btn" id="settingsFsNowBtn" type="button">ENTER FULLSCREEN ⛶</button>
-        </div>
-      </div>
-
-      <div class="sheet-section">
-        <span class="sheet-label">SECURITY · PC SERVER</span>
-        <button class="danger-btn" id="quitServerBtn" type="button">⏻ QUIT &amp; STOP PC SERVER</button>
+      <div class="sheet-footer">
+        <button class="sheet-back-btn" id="closeSettingsBottomBtn" type="button">← BACK TO REMOTE</button>
       </div>
     </div>
   </div>

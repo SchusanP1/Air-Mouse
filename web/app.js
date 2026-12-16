@@ -26,7 +26,8 @@
   }, { passive: false });
   let _lastTouchEnd = 0;
   document.addEventListener("touchend", (e) => {
-    if (e.target.closest("input, textarea")) return;
+    // Allow smooth scrolling, input editing, and sheet buttons inside Settings/Pen sheets
+    if (e.target.closest("input, textarea, .sheet-backdrop")) return;
     const now = performance.now();
     if (now - _lastTouchEnd < 360) e.preventDefault();
     _lastTouchEnd = now;
@@ -234,6 +235,7 @@
 
     settingsBackdrop: document.getElementById("settingsBackdrop"),
     closeSettingsSheet: document.getElementById("closeSettingsSheet"),
+    closeSettingsBottomBtn: document.getElementById("closeSettingsBottomBtn"),
     sensSlider: document.getElementById("sensSlider"),
     sensVal: document.getElementById("sensVal"),
     invertXBtn: document.getElementById("invertXBtn"),
@@ -549,7 +551,7 @@
     }
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const w = Math.max(255, Math.min(312, Math.round(vw * 0.74)));
+    const w = Math.min(vw - 18, Math.max(252, Math.min(312, Math.round(vw * 0.76))));
     el.appShell.style.width = `${w}px`;
 
     const h = el.appShell.offsetHeight || Math.round(vh * 0.68);
@@ -1485,8 +1487,14 @@
   }
 
   el.settingsBtn.addEventListener("click", () => { haptic(10); el.settingsBackdrop.classList.add("open"); });
-  el.closeSettingsSheet.addEventListener("click", () => el.settingsBackdrop.classList.remove("open"));
-  el.settingsBackdrop.addEventListener("click", (e) => { if (e.target === el.settingsBackdrop) el.settingsBackdrop.classList.remove("open"); });
+  const closeSettings = () => {
+    haptic(10);
+    el.phoneNameInput.blur();
+    el.settingsBackdrop.classList.remove("open");
+  };
+  el.closeSettingsSheet.addEventListener("click", closeSettings);
+  el.closeSettingsBottomBtn.addEventListener("click", closeSettings);
+  el.settingsBackdrop.addEventListener("click", (e) => { if (e.target === el.settingsBackdrop) closeSettings(); });
 
   el.sensSlider.addEventListener("input", () => {
     state.sensitivity = parseFloat(el.sensSlider.value);
