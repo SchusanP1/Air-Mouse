@@ -135,6 +135,11 @@
     biasWx: parseFloat(readPref("airmouse_bias_x", "0")) || 0,
     biasWy: parseFloat(readPref("airmouse_bias_y", "0")) || 0,
     biasWz: parseFloat(readPref("airmouse_bias_z", "0")) || 0,
+    autoBiasWx: parseFloat(readPref("airmouse_bias_x", "0")) || 0,
+    autoBiasWy: parseFloat(readPref("airmouse_bias_y", "0")) || 0,
+    autoBiasWz: parseFloat(readPref("airmouse_bias_z", "0")) || 0,
+    stillSinceTs: 0,
+    isStationary: false,
     sensitivity: parseFloat(readPref("airmouse_sens", "1.0")),
     invertX: readPref("airmouse_invx", "0") === "1",
     invertY: readPref("airmouse_invy", "0") === "1",
@@ -412,9 +417,9 @@
     if (typeof p.deviceName === "string" && p.deviceName.trim()) state.deviceName = p.deviceName.trim().slice(0, 28);
     if (typeof p.theme === "string") applyTheme(p.theme);
     if (typeof p.gyroMode === "string" && ["auto", "android", "ios"].includes(p.gyroMode)) state.gyroMode = p.gyroMode;
-    if (typeof p.biasWx === "number") state.biasWx = p.biasWx;
-    if (typeof p.biasWy === "number") state.biasWy = p.biasWy;
-    if (typeof p.biasWz === "number") state.biasWz = p.biasWz;
+    if (typeof p.biasWx === "number") { state.biasWx = p.biasWx; state.autoBiasWx = p.biasWx; }
+    if (typeof p.biasWy === "number") { state.biasWy = p.biasWy; state.autoBiasWy = p.biasWy; }
+    if (typeof p.biasWz === "number") { state.biasWz = p.biasWz; state.autoBiasWz = p.biasWz; }
     if (typeof p.sensitivity === "number") state.sensitivity = p.sensitivity;
     if (typeof p.invertX === "boolean") state.invertX = p.invertX;
     if (typeof p.invertY === "boolean") state.invertY = p.invertY;
@@ -1315,27 +1320,28 @@
     return { yawRate, pitchRate };
   }
 
-  // ---------- INTERACTIVE 5-STEP GYRO CALIBRATION WIZARD (STILL -> UP -> DOWN -> LEFT -> RIGHT -> PERFECT!) ----------
+  // ---------- INTERACTIVE 5-STEP GYRO CALIBRATION WIZARD (CALM PACING + PER-STEP "DONE ✓" PAUSES) ----------
   const CAL_STEPS = [
-    { key: "still", arrow: "◎", dirClass: "",          title: "HOLD PHONE STILL",      desc: "Hold comfortably in your hand to zero out sensor drift..." },
-    { key: "up",    arrow: "↑", dirClass: "dir-up",    title: "MOVE YOUR PHONE UP",    desc: "Tilt or aim your phone upward ↑" },
-    { key: "down",  arrow: "↓", dirClass: "dir-down",  title: "NOW MOVE DOWN",         desc: "Tilt or aim your phone downward ↓" },
-    { key: "left",  arrow: "←", dirClass: "dir-left",  title: "NOW MOVE LEFT",         desc: "Pan or move your phone to the left ←" },
-    { key: "right", arrow: "→", dirClass: "dir-right", title: "NOW MOVE RIGHT",        desc: "Pan or move your phone to the right →" },
+    { key: "still", label: "BASELINE", arrow: "◎", dirClass: "",          title: "HOLD PHONE STILL",      desc: "Hold comfortably in your hand for 1.5s to zero out drift..." },
+    { key: "up",    label: "UP",       arrow: "↑", dirClass: "dir-up",    title: "MOVE YOUR PHONE UP",    desc: "Slowly tilt or aim your phone upward ↑ until the bar fills" },
+    { key: "down",  label: "DOWN",     arrow: "↓", dirClass: "dir-down",  title: "NOW MOVE DOWN",         desc: "Slowly tilt or aim your phone downward ↓ until the bar fills" },
+    { key: "left",  label: "LEFT",     arrow: "←", dirClass: "dir-left",  title: "NOW MOVE LEFT",         desc: "Slowly move your phone to the left ← until the bar fills" },
+    { key: "right", label: "RIGHT",    arrow: "→", dirClass: "dir-right", title: "NOW MOVE RIGHT",        desc: "Slowly move your phone to the right → until the bar fills" },
   ];
 
   const calWiz = {
     active: false,
+    pausingBetweenSteps: false,
     stepIdx: 0,
     stepStartTs: 0,
     lastSampleTs: 0,
     stillSamples: [],
     rawBias: [0, 0, 0],
     progressDeg: 0,
-    targetDeg: 13.5,
-    // Accumulated projected motion per step for both candidate mappings ("android" W3C & "ios" WebKit)
+    targetDeg: 38.0, // Comfortable sustained motion (~0.8–1.2s) instead of accidental instant flick!
     acc: null,
     stillTimer: null,
+    pauseTimer: null,
     closeTimer: null,
   };
 
@@ -1344,14 +1350,16 @@
     return { android: mk(), ios: mk() };
   }
 
-  function renderCalWizardStep(idx, isDone = false) {
+  function renderCalWizardStep(idx, mode = "step", doneLabel = "", nextHint = "") {
+    const isFinalDone = mode === "final";
+    const isStepDone = mode === "step_done";
     el.calStepDots.querySelectorAll(".cal-dot").forEach((dot, i) => {
-      dot.classList.toggle("done", isDone || i < idx);
-      dot.classList.toggle("active", !isDone && i === idx);
+      dot.classList.toggle("done", isFinalDone || i < idx || (isStepDone && i === idx));
+      dot.classList.toggle("active", !isFinalDone && !isStepDone && i === idx);
     });
     el.calStage.classList.remove("dir-up", "dir-down", "dir-left", "dir-right", "done");
 
-    if (isDone) {
+    if (isFinalDone) {
       el.calStage.classList.add("done");
       el.calArrow.textContent = "✓";
       el.calTitle.textContent = "CALIBRATED PERFECTLY ✓";
@@ -1359,6 +1367,17 @@
       el.calBarFill.style.width = "100%";
       el.calActionBtn.textContent = "DONE ✓";
       el.calActionBtn.classList.add("done");
+      return;
+    }
+
+    if (isStepDone) {
+      el.calStage.classList.add("done");
+      el.calArrow.textContent = "✓";
+      el.calTitle.textContent = `${doneLabel} DONE ✓`;
+      el.calDesc.textContent = nextHint || "Great! Get ready for the next direction...";
+      el.calBarFill.style.width = "100%";
+      el.calActionBtn.textContent = "CANCEL";
+      el.calActionBtn.classList.remove("done");
       return;
     }
 
@@ -1374,8 +1393,10 @@
 
   function closeCalibrationWizard() {
     calWiz.active = false;
+    calWiz.pausingBetweenSteps = false;
     state.calibrating = false;
     clearInterval(calWiz.stillTimer);
+    clearTimeout(calWiz.pauseTimer);
     clearTimeout(calWiz.closeTimer);
     el.calWizard.classList.remove("show");
     el.calibrateTopBtn.classList.remove("calibrating");
@@ -1387,23 +1408,42 @@
     state.lastMotionTime = 0;
   }
 
-  function advanceCalStep() {
-    calWiz.stepIdx += 1;
-    calWiz.stepStartTs = performance.now();
-    calWiz.lastSampleTs = 0;
-    calWiz.progressDeg = 0;
-    if (calWiz.stepIdx >= CAL_STEPS.length) {
-      finalizeCalibrationWizard();
-      return;
-    }
-    haptic(16, true);
-    renderCalWizardStep(calWiz.stepIdx, false);
+  function completeCurrentStepWithPause() {
+    if (!calWiz.active || calWiz.pausingBetweenSteps) return;
+    calWiz.pausingBetweenSteps = true;
+    const finishedStep = CAL_STEPS[calWiz.stepIdx];
+    const nextStep = CAL_STEPS[calWiz.stepIdx + 1];
+    const nextHint = nextStep
+      ? `Relax your hand — next: ${nextStep.title} ${nextStep.arrow}`
+      : "Finishing up your perfect calibration...";
+
+    haptic([14, 28, 14], true);
+    renderCalWizardStep(calWiz.stepIdx, "step_done", finishedStep ? finishedStep.label : "STEP", nextHint);
+
+    const pauseMs = nextStep ? 1300 : 950;
+    clearTimeout(calWiz.pauseTimer);
+    calWiz.pauseTimer = setTimeout(() => {
+      if (!calWiz.active) return;
+      calWiz.pausingBetweenSteps = false;
+      calWiz.stepIdx += 1;
+      calWiz.stepStartTs = performance.now();
+      calWiz.lastSampleTs = 0;
+      calWiz.progressDeg = 0;
+      if (calWiz.stepIdx >= CAL_STEPS.length) {
+        finalizeCalibrationWizard();
+        return;
+      }
+      haptic(12, true);
+      renderCalWizardStep(calWiz.stepIdx, "step");
+    }, pauseMs);
   }
 
   function finalizeCalibrationWizard() {
     calWiz.active = false;
+    calWiz.pausingBetweenSteps = false;
     state.calibrating = false;
     clearInterval(calWiz.stillTimer);
+    clearTimeout(calWiz.pauseTimer);
 
     // Pick the hardware mapping ("android" W3C vs "ios" WebKit), swapXY, and exact +/- signs from user's real UP/DOWN/LEFT/RIGHT moves!
     let best = { score: -Infinity, mode: isIOS ? "ios" : "android", swap: false, invX: false, invY: false };
@@ -1439,6 +1479,11 @@
     } else {
       state.biasWx = ba; state.biasWy = bb; state.biasWz = bg;
     }
+    state.autoBiasWx = state.biasWx;
+    state.autoBiasWy = state.biasWy;
+    state.autoBiasWz = state.biasWz;
+    state.stillSinceTs = 0;
+    state.isStationary = false;
 
     state.emaYaw = 0;
     state.emaPitch = 0;
@@ -1452,7 +1497,7 @@
     sendJson({ type: "recenter" });
     scheduleSaveProfileToServer(true);
 
-    renderCalWizardStep(CAL_STEPS.length, true);
+    renderCalWizardStep(CAL_STEPS.length, "final");
     el.calibrateTopBtn.classList.remove("calibrating");
     el.settingsCalibrateBtn.textContent = "⊕ CALIBRATE GYRO (UP · DOWN · LEFT · RIGHT)";
     haptic([16, 36, 20], true);
@@ -1461,11 +1506,11 @@
     clearTimeout(calWiz.closeTimer);
     calWiz.closeTimer = setTimeout(() => {
       el.calWizard.classList.remove("show");
-    }, 1500);
+    }, 2400);
   }
 
   function processCalibrationMotion(a, b, g, ux, uy, uz, hasGravity, now) {
-    if (!calWiz.active) return;
+    if (!calWiz.active || calWiz.pausingBetweenSteps) return;
     const step = CAL_STEPS[calWiz.stepIdx];
     if (!step) return;
 
@@ -1474,8 +1519,8 @@
       return;
     }
 
-    // Brief 180ms settle pause between steps so leftover motion from previous step isn't counted
-    if (now - calWiz.stepStartTs < 180) {
+    // Calm 350ms settle pause when a new direction begins so hand reset doesn't falsely trigger it
+    if (now - calWiz.stepStartTs < 350) {
       calWiz.lastSampleTs = now;
       return;
     }
@@ -1487,7 +1532,7 @@
     const cb = b - calWiz.rawBias[1];
     const cg = g - calWiz.rawBias[2];
     const speedMag = Math.hypot(ca, cb, cg);
-    if (speedMag < 10.0) return; // Wait for deliberate movement in requested direction
+    if (speedMag < 13.0) return; // Wait for deliberate movement in requested direction
 
     const projAndroid = projectGyro3D(cb, cg, ca, ux, uy, uz, hasGravity);
     const projIOS     = projectGyro3D(ca, cb, cg, ux, uy, uz, hasGravity);
@@ -1499,12 +1544,14 @@
     calWiz.acc.ios[kY]     += projIOS.yawRate * dt;
     calWiz.acc.ios[kP]     += projIOS.pitchRate * dt;
 
-    calWiz.progressDeg += speedMag * dt;
+    // Cap per-second progress rate (~45 deg/s) so each direction feels deliberate (~0.85s+) instead of an instant twitch!
+    const effectiveRate = Math.min(48.0, speedMag);
+    calWiz.progressDeg += effectiveRate * dt;
     const pct = Math.min(100, Math.round((calWiz.progressDeg / calWiz.targetDeg) * 100));
     el.calBarFill.style.width = `${pct}%`;
 
     if (calWiz.progressDeg >= calWiz.targetDeg) {
-      advanceCalStep();
+      completeCurrentStepWithPause();
     }
   }
 
@@ -1521,9 +1568,11 @@
     el.settingsBackdrop.classList.remove("open");
 
     clearInterval(calWiz.stillTimer);
+    clearTimeout(calWiz.pauseTimer);
     clearTimeout(calWiz.closeTimer);
 
     calWiz.active = true;
+    calWiz.pausingBetweenSteps = false;
     state.calibrating = true;
     calWiz.stepIdx = 0;
     calWiz.stepStartTs = performance.now();
@@ -1535,13 +1584,13 @@
 
     el.calibrateTopBtn.classList.add("calibrating");
     el.calWizard.classList.add("show");
-    renderCalWizardStep(0, false);
+    renderCalWizardStep(0, "step");
     haptic(14, true);
 
-    const stillMs = 650;
+    const stillMs = 1500;
     const t0 = performance.now();
     calWiz.stillTimer = setInterval(() => {
-      if (!calWiz.active || calWiz.stepIdx !== 0) {
+      if (!calWiz.active || calWiz.stepIdx !== 0 || calWiz.pausingBetweenSteps) {
         clearInterval(calWiz.stillTimer);
         return;
       }
@@ -1556,7 +1605,7 @@
           const clampB = (v) => Math.max(-8, Math.min(8, v));
           calWiz.rawBias = [clampB(sa / n), clampB(sb / n), clampB(sg / n)];
         }
-        advanceCalStep();
+        completeCurrentStepWithPause();
       }
     }, 35);
   }
@@ -1651,10 +1700,31 @@
     const dt = state.lastMotionTime ? Math.min(0.05, Math.max(0.004, (now - state.lastMotionTime) / 1000)) : 0.016;
     state.lastMotionTime = now;
 
-    // Subtract calibrated zero-rate resting bias (eliminates Android/iOS gyro drift!)
-    const wx = rawWx - state.biasWx;
-    const wy = rawWy - state.biasWy;
-    const wz = rawWz - state.biasWz;
+    // Continuous Online Auto-Drift Cancellation (zeros out resting thermal/MEMS drift automatically!)
+    const wx = rawWx - state.autoBiasWx;
+    const wy = rawWy - state.autoBiasWy;
+    const wz = rawWz - state.autoBiasWz;
+    const raw3dMag = Math.hypot(wx, wy, wz);
+
+    if (raw3dMag < 2.6) {
+      if (!state.stillSinceTs) state.stillSinceTs = now;
+      const stillDur = now - state.stillSinceTs;
+      if (stillDur > 300) {
+        // Gently adapt zero-rate bias while phone is resting still -> 0.000 deg/s drift!
+        state.autoBiasWx += (rawWx - state.autoBiasWx) * 0.06;
+        state.autoBiasWy += (rawWy - state.autoBiasWy) * 0.06;
+        state.autoBiasWz += (rawWz - state.autoBiasWz) * 0.06;
+        state.autoBiasWx = Math.max(-10, Math.min(10, state.autoBiasWx));
+        state.autoBiasWy = Math.max(-10, Math.min(10, state.autoBiasWy));
+        state.autoBiasWz = Math.max(-10, Math.min(10, state.autoBiasWz));
+      }
+      if (stillDur > 480) {
+        state.isStationary = true;
+      }
+    } else {
+      state.stillSinceTs = 0;
+      state.isStationary = false;
+    }
 
     let { yawRate, pitchRate } = projectGyro3D(wx, wy, wz, ux, uy, uz, hasGravity);
 
@@ -1667,13 +1737,15 @@
       return;
     }
 
-    const deadzone = 0.72;
+    // Wake threshold when resting stationary (eliminates ALL idle drift when 2+ devices or a physical mouse are connected!)
+    const deadzone = state.isStationary ? 2.15 : 1.15;
     const rawMag = Math.hypot(yawRate, pitchRate);
     if (rawMag < deadzone) {
-      state.emaYaw *= 0.35;
-      state.emaPitch *= 0.35;
+      state.emaYaw *= 0.30;
+      state.emaPitch *= 0.30;
       return;
     }
+    state.isStationary = false;
 
     // Crisp, consistent precision response curve (tight tracking for small moves, smooth glide for wide sweeps)
     const normSpeed = Math.max(0, rawMag - deadzone);

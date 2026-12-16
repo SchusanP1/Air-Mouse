@@ -14,11 +14,13 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import json
+import math
 import secrets
 import socket
 import ssl
 import struct
 import threading
+import time
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
@@ -99,6 +101,9 @@ class AirMouseServer(QObject):
         self._tool: str = "pen"
         self._color: str = "#FF2A2A"
         self._width: float = 5.0
+        # Multi-device active-mover arbitration (prevents idle phone drift when 2+ devices are connected!)
+        self._active_mover_id: Optional[str] = None
+        self._active_mover_ts: float = 0.0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -489,7 +494,7 @@ class AirMouseServer(QObject):
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
                     if sess.approved:
-                        self._dispatch_binary(msg.data)
+                        self._dispatch_binary(sess.conn_id, msg.data)
                 elif msg.type == WSMsgType.TEXT:
                     try:
                         data = json.loads(msg.data)
@@ -511,7 +516,7 @@ class AirMouseServer(QObject):
 
         return ws
 
-    def _dispatch_binary(self, raw: bytes) -> None:
+    def _dispatch_binary(self, conn_id: str, raw: bytes) -> None:
         if not raw:
             return
         op = raw[0]
@@ -519,8 +524,26 @@ class AirMouseServer(QObject):
         if op == OP_MOVE and len(raw) >= 10:
             dx, dy, flags = struct.unpack_from("<ffB", raw, 1)
             air_draw = bool(flags & 0x01)
+            mag = math.hypot(dx, dy)
+            now = time.monotonic()
+
+            # Drop sub-pixel resting noise when not actively drawing
+            if not air_draw and mag < 0.35:
+                return
+
+            # Multi-device arbitration: if another phone is actively steering/drawing,
+            # ignore tiny resting drift from idle phones until they make a deliberate move!
+            if self._active_mover_id and self._active_mover_id != conn_id:
+                if (now - self._active_mover_ts) < 0.65 and not air_draw and mag < 4.0:
+                    return
+                if (now - self._active_mover_ts) < 0.65 and self._air_drawing and not air_draw:
+                    return
+
+            if air_draw or mag >= 1.8 or self._active_mover_id in (None, conn_id) or (now - self._active_mover_ts) >= 0.65:
+                self._active_mover_id = conn_id
+                self._active_mover_ts = now
+
             self._air_drawing = air_draw
-            # Move ONLY independent phone pointer on overlay (and OS cursor ONLY if allow_clicking is ON!)
             self.stroke_queue.append(("phone_move", (dx, dy, air_draw)))
             return
 

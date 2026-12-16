@@ -453,6 +453,15 @@ class MultiScreenOverlay(QObject):
         self.indicator_tool: str = "pen"
         self.indicator_drawing: bool = False
 
+        # Physical mouse / laptop trackpad priority tracking (overrides phone OS cursor seamlessly!)
+        self._last_os_cursor_pos: Tuple[int, int] = (0, 0)
+        self._phys_mouse_override_until: float = 0.0
+        try:
+            p0 = QCursor.pos()
+            self._last_os_cursor_pos = (p0.x(), p0.y())
+        except Exception:
+            pass
+
         self._dirty_screens: set[ScreenOverlayWindow] = set()
         self._last_cursor_screen: Optional[ScreenOverlayWindow] = None
 
@@ -534,13 +543,50 @@ class MultiScreenOverlay(QObject):
                 best_x, best_y = cx, cy
         return best_x, best_y
 
+    def _poll_physical_mouse_override(self) -> None:
+        """Detect whenever the user physically moves their laptop trackpad or connected mouse."""
+        try:
+            p = QCursor.pos()
+            cur = (p.x(), p.y())
+        except Exception:
+            return
+        if cur != self._last_os_cursor_pos:
+            # Physical mouse / trackpad moved on its own -> immediately grant full priority to the real mouse!
+            self._last_os_cursor_pos = cur
+            self._phys_mouse_override_until = time.monotonic() + 2.5
+
+    def _set_os_cursor_tracked(self, x: int, y: int) -> None:
+        """Move OS cursor and record the new position so we never mistake our own move for a physical mouse move."""
+        try:
+            QCursor.setPos(x, y)
+            p = QCursor.pos()
+            self._last_os_cursor_pos = (p.x(), p.y())
+        except Exception:
+            pass
+
     def move_phone_pointer(self, dx: float, dy: float, air_draw: bool) -> Tuple[float, float]:
-        """Advance independent virtual phone pointer ONLY on overlay — NEVER moves or hijacks laptop trackpad/mouse!"""
+        """
+        Advance independent virtual phone pointer on overlay.
+        When Allow Clicking is ON, syncs the real OS mouse ONLY when the user is NOT moving their
+        physical mouse/trackpad (moving the physical mouse immediately overrides so it always moves freely!).
+        """
+        # Drop tiny resting sub-pixel drift when not actively drawing
+        move_mag = math.hypot(dx, dy)
+        if not air_draw and move_mag < 0.35:
+            return self.indicator_pos
+
+        self._poll_physical_mouse_override()
         nx = self.indicator_pos[0] + dx * self.sensitivity
         ny = self.indicator_pos[1] + dy * self.sensitivity
         nx, ny = self._clamp_to_virtual_screens(nx, ny)
         self.indicator_visible = True
         self._update_cursor_tracking(nx, ny)
+
+        # If Allow Clicking is ON AND user is NOT using physical mouse/trackpad (override expired),
+        # move real OS cursor ONLY on deliberate phone movement (never on tiny drift!)
+        now = time.monotonic()
+        if self.allow_clicking and not air_draw and now >= self._phys_mouse_override_until and move_mag >= 1.2:
+            self._set_os_cursor_tracked(int(round(nx)), int(round(ny)))
 
         # In live Move Text mode, drag the uncommitted text cleanly across any monitor!
         if self.text_moving and self.active_text is not None:
@@ -562,13 +608,23 @@ class MultiScreenOverlay(QObject):
         return nx, ny
 
     def click_at_phone_pointer(self, button: str) -> None:
-        """Click at the virtual phone pointer atomically while preserving the physical laptop mouse position!"""
+        """Click at virtual phone pointer — unless physical mouse/trackpad was just moved (real mouse overrides!)."""
         if not self.allow_clicking or self._mouse is None:
+            return
+        self._poll_physical_mouse_override()
+        # If user is actively moving physical mouse/trackpad, click at the real mouse without yanking it back!
+        if time.monotonic() < self._phys_mouse_override_until:
+            if button == "double":
+                self._mouse.double_click()
+            elif button == "right":
+                self._mouse.right_click()
+            else:
+                self._mouse.left_click()
             return
         px, py = self.indicator_pos
         orig = QCursor.pos()
         try:
-            QCursor.setPos(int(round(px)), int(round(py)))
+            self._set_os_cursor_tracked(int(round(px)), int(round(py)))
             if button == "double":
                 self._mouse.double_click()
             elif button == "right":
@@ -576,10 +632,7 @@ class MultiScreenOverlay(QObject):
             else:
                 self._mouse.left_click()
         finally:
-            try:
-                QCursor.setPos(orig)
-            except Exception:
-                pass
+            self._set_os_cursor_tracked(orig.x(), orig.y())
 
     def recenter_phone_pointer(self) -> Tuple[float, float]:
         primary = QGuiApplication.primaryScreen()
@@ -892,6 +945,7 @@ class MultiScreenOverlay(QObject):
         return processed
 
     def _on_frame_tick(self) -> None:
+        self._poll_physical_mouse_override()
         self.drain_queue_now()
 
         if self.laser_segments:
