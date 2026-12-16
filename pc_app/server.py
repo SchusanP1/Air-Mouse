@@ -36,6 +36,7 @@ OP_SCROLL = 0x03     # <Bhh  : opcode, dy(i16 vertical), dx(i16 horizontal) [leg
 @dataclass
 class ClientSession:
     conn_id: str
+    device_num: int
     ws: web.WebSocketResponse
     peer_ip: str
     device_name: str
@@ -86,10 +87,12 @@ class AirMouseServer(QObject):
         self._stop_event: Optional[asyncio.Event] = None
         self._ssl_ctx: Optional[ssl.SSLContext] = None
 
-        # Session security state
+        # Session security & per-device numbering state
         self.session_token: str = secrets.token_urlsafe(7)
         self._sessions: Dict[str, ClientSession] = {}
         self._revoked_device_ids: Set[str] = set()
+        self._device_numbers: Dict[str, int] = {}
+        self._next_device_num: int = 1
         self.allow_clicking: bool = False  # Whiteboard protection: OFF by default!
 
         self._air_drawing: bool = False
@@ -183,6 +186,15 @@ class AirMouseServer(QObject):
             pass
         self._emit_clients_snapshot()
 
+    def _assign_device_number(self, device_id: str, conn_id: str) -> int:
+        key = device_id or conn_id
+        if key in self._device_numbers:
+            return self._device_numbers[key]
+        num = self._next_device_num
+        self._next_device_num += 1
+        self._device_numbers[key] = num
+        return num
+
     async def _set_client_approval(self, conn_id: str, accept: bool) -> None:
         sess = self._sessions.get(conn_id)
         self.approval_cleared.emit(conn_id)
@@ -192,10 +204,14 @@ class AirMouseServer(QObject):
             sess.approved = True
             if sess.device_id:
                 self._revoked_device_ids.discard(sess.device_id)
-            await sess.ws.send_str(json.dumps({"type": "approved", "allowClicking": self.allow_clicking}))
+            await sess.ws.send_str(json.dumps({
+                "type": "approved",
+                "deviceNumber": sess.device_num,
+                "allowClicking": self.allow_clicking,
+            }))
             self._push_profile_to_session(sess)
             self.stroke_queue.append(("indicator_show", None))
-            self.activity_event.emit(f"Approved: {sess.device_name}")
+            self.activity_event.emit(f"Allowed #{sess.device_num} {sess.device_name}")
             self._emit_clients_snapshot()
         else:
             try:
@@ -203,7 +219,7 @@ class AirMouseServer(QObject):
                 await sess.ws.close(code=4003, message=b"Denied")
             except Exception:
                 pass
-            self.activity_event.emit(f"Denied: {sess.device_name}")
+            self.activity_event.emit(f"Denied #{sess.device_num} {sess.device_name}")
             self._emit_clients_snapshot()
 
     def _push_profile_to_session(self, sess: ClientSession) -> None:
@@ -215,14 +231,20 @@ class AirMouseServer(QObject):
             )
 
     def _emit_clients_snapshot(self) -> None:
-        approved = [s for s in self._sessions.values() if s.approved]
+        approved = sorted((s for s in self._sessions.values() if s.approved), key=lambda x: x.device_num)
         items = [
-            {"conn_id": s.conn_id, "label": f"{s.device_name} · {s.peer_ip}", "peer_ip": s.peer_ip}
+            {
+                "conn_id": s.conn_id,
+                "device_num": s.device_num,
+                "label": f"#{s.device_num} · {s.device_name} · {s.peer_ip}",
+                "peer_ip": s.peer_ip,
+            }
             for s in approved
         ]
         self.clients_list_changed.emit(items)
         if approved:
-            self.client_changed.emit(len(approved), items[-1]["label"])
+            nums = ", ".join(f"#{s.device_num}" for s in approved)
+            self.client_changed.emit(len(approved), f"Active: {nums} ({items[-1]['label']})")
         else:
             self.client_changed.emit(0, "Disconnected")
 
@@ -436,12 +458,13 @@ class AirMouseServer(QObject):
 
         sess = ClientSession(
             conn_id=conn_id,
+            device_num=0,
             ws=ws,
             peer_ip=peer_ip,
             device_name="Mobile",
             device_id="",
             fingerprint="",
-            approved=False,  # finalized upon receiving 'hello' with device_id
+            approved=False,  # Strict Allow-Only: NEVER moves or hovers until PC clicks ALLOW!
         )
         self._sessions[conn_id] = sess
 
@@ -515,22 +538,17 @@ class AirMouseServer(QObject):
             sess.device_name = str(data.get("device") or "Mobile")[:42]
             sess.device_id = str(data.get("deviceId") or "")[:64]
             sess.fingerprint = str(data.get("fingerprint") or "")[:64]
+            sess.device_num = self._assign_device_number(sess.device_id, sess.conn_id)
 
-            is_revoked = bool(sess.device_id) and (sess.device_id in self._revoked_device_ids)
-            if token_valid and not is_revoked:
-                sess.approved = True
-                await sess.ws.send_str(json.dumps({"type": "approved", "allowClicking": self.allow_clicking}))
-                prof = self.profiles.get_profile(sess.device_id, fallback_key=sess.fingerprint)
-                if prof:
-                    await sess.ws.send_str(json.dumps({"type": "profile_data", "profile": prof}))
-                self.stroke_queue.append(("indicator_show", None))
-                self.activity_event.emit(f"Connected: {sess.device_name}")
-                self._emit_clients_snapshot()
-            else:
-                sess.approved = False
-                await sess.ws.send_str(json.dumps({"type": "pending_approval"}))
-                self.approval_requested.emit(sess.conn_id, sess.device_name, sess.peer_ip)
-                self.activity_event.emit(f"Approval needed: {sess.device_name}")
+            # Strict security: ALWAYS require PC Allow click before any movement, hovering, or settings open!
+            sess.approved = False
+            await sess.ws.send_str(json.dumps({
+                "type": "pending_approval",
+                "deviceNumber": sess.device_num,
+                "tokenValid": token_valid,
+            }))
+            self.approval_requested.emit(sess.conn_id, f"#{sess.device_num} · {sess.device_name}", sess.peer_ip)
+            self.activity_event.emit(f"Waiting Allow: #{sess.device_num} {sess.device_name}")
             return
 
         # Block ALL control packets until approved by PC!

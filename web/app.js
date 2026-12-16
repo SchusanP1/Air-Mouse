@@ -113,6 +113,7 @@
     ws: null,
     connected: false,
     approved: false,
+    deviceNumber: null,
     serverStopped: false,
     kicked: false,
     deviceId: getOrCreateDeviceId(),
@@ -177,6 +178,12 @@
 
     connDot: document.getElementById("connDot"),
     connLabel: document.getElementById("connLabel"),
+    deviceNumBadge: document.getElementById("deviceNumBadge"),
+    approvalGate: document.getElementById("approvalGate"),
+    gateDeviceNum: document.getElementById("gateDeviceNum"),
+    gateTitle: document.getElementById("gateTitle"),
+    gateDesc: document.getElementById("gateDesc"),
+    gateStatusPill: document.getElementById("gateStatusPill"),
     gyroToggleBtn: document.getElementById("gyroToggleBtn"),
     gyroBtnText: document.getElementById("gyroBtnText"),
     gyroBanner: document.getElementById("gyroBanner"),
@@ -819,7 +826,7 @@
 
   function sendBinaryMove(dx, dy) {
     const ws = state.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !state.approved) return false;
     if (ws.bufferedAmount > 1024) return false;
     moveView.setUint8(0, OP_MOVE);
     moveView.setFloat32(1, dx, true);
@@ -831,12 +838,33 @@
 
   function sendBinaryScroll(dy, dx = 0) {
     const ws = state.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !state.approved) return;
     if (ws.bufferedAmount > 1024) return;
     scrollView.setUint8(0, OP_SCROLL);
     scrollView.setInt16(1, Math.max(-32767, Math.min(32767, dy | 0)), true);
     scrollView.setInt16(3, Math.max(-32767, Math.min(32767, dx | 0)), true);
     ws.send(scrollBuf);
+  }
+
+  function setDeviceNumber(num) {
+    if (typeof num === "number" && num > 0) {
+      state.deviceNumber = num;
+      const tag = `#${num}`;
+      el.deviceNumBadge.textContent = tag;
+      el.gateDeviceNum.textContent = tag;
+    }
+  }
+
+  function showLockGate(title, desc, statusText, isDenied = false) {
+    el.gateTitle.textContent = title;
+    el.gateDesc.innerHTML = desc;
+    el.gateStatusPill.textContent = statusText;
+    el.gateStatusPill.classList.toggle("denied", !!isDenied);
+    el.approvalGate.classList.add("show");
+  }
+
+  function hideLockGate() {
+    el.approvalGate.classList.remove("show");
   }
 
   let lastFrameTime = performance.now();
@@ -908,6 +936,8 @@
           }
         } else if (msg.type === "approved") {
           state.approved = true;
+          setDeviceNumber(msg.deviceNumber);
+          hideLockGate();
           el.approvalBanner.classList.remove("show");
           if (typeof msg.allowClicking === "boolean") {
             state.allowClicking = msg.allowClicking;
@@ -915,12 +945,18 @@
           }
           el.connLabel.textContent = "CONNECTED";
           syncToolConfigToPC();
+          haptic(18, true);
+          showToast(`DEVICE #${state.deviceNumber || 1} ALLOWED ✓`);
         } else if (msg.type === "pending_approval") {
           state.approved = false;
-          el.connLabel.textContent = "AWAITING APPROVAL";
-          el.approvalBannerText.textContent = "⏳ WAITING FOR PC TO ACCEPT CONNECTION...";
-          el.approvalBanner.classList.add("show");
-          showToast("ACCEPT ON YOUR PC TO CONNECT");
+          setDeviceNumber(msg.deviceNumber);
+          el.connLabel.textContent = "AWAITING ALLOW";
+          showLockGate(
+            `DEVICE #${msg.deviceNumber || "-"} LOCKED`,
+            "Click <strong>✓ ALLOW</strong> on your laptop to unlock cursor movement, hovering, and all settings.",
+            "⏳ WAITING FOR PC TO CLICK ALLOW",
+            false
+          );
         } else if (msg.type === "kicked" || msg.type === "denied") {
           state.kicked = true;
           state.approved = false;
@@ -929,9 +965,13 @@
           clearTimeout(reconnectTimer);
           el.connDot.className = "status-dot error";
           el.connLabel.textContent = msg.type === "denied" ? "DENIED BY PC" : "REMOVED BY PC";
-          el.approvalBannerText.textContent = `✕ ${msg.reason || "Disconnected by PC — scan new QR"}`;
-          el.approvalBanner.classList.add("show");
-          showToast("DISCONNECTED BY PC");
+          showLockGate(
+            msg.type === "denied" ? "CONNECTION DENIED" : "REMOVED BY PC",
+            msg.reason || "Scan the QR code again and click ALLOW on your PC to reconnect.",
+            "✕ ACCESS LOCKED",
+            true
+          );
+          haptic(24, true);
         } else if (msg.type === "profile_data" && msg.profile) {
           applyIncomingProfile(msg.profile);
         } else if (msg.type === "profile_saved") {
@@ -958,7 +998,7 @@
           el.connLabel.textContent = "SERVER STOPPED";
           el.gyroToggleBtn.classList.remove("active");
           el.gyroBtnText.textContent = "OFF";
-          showToast("PC SERVER STOPPED & LOCKED");
+          showLockGate("PC SERVER STOPPED", "Air Mouse has been shut down on your PC.", "✕ DISCONNECTED", true);
         }
       } catch (_) {}
     };
@@ -968,9 +1008,9 @@
       state.approved = false;
       clearInterval(pingTimer);
       el.connDot.className = "status-dot error";
-      if (state.serverStopped) { el.connLabel.textContent = "SERVER STOPPED"; return; }
-      if (state.kicked) return;
+      if (state.serverStopped || state.kicked) return;
       el.connLabel.textContent = "RECONNECTING...";
+      showLockGate("RECONNECTING...", "Trying to reach your PC server...", "● RECONNECTING", false);
       reconnectTimer = setTimeout(connectWS, 1200);
     };
 

@@ -216,6 +216,7 @@ class DashboardWindow(QMainWindow):
         self._https_port: int = 8443
         self._http_port: int = 8080
         self._session_token: str = ""
+        self._pending_queue: List[tuple] = []  # list of (conn_id, device_label, peer_ip)
         self._pending_conn_id: Optional[str] = None
         self._overlay_on: bool = True
         self._allow_clicking: bool = False
@@ -276,7 +277,7 @@ class DashboardWindow(QMainWindow):
         self._approval_lbl.setStyleSheet("font-family: Consolas, monospace; font-size: 11px; font-weight: 700; color: #FFD60A; border: none;")
         ap_l.addWidget(self._approval_lbl, 1)
 
-        acc_btn = QPushButton("✓ ACCEPT")
+        acc_btn = QPushButton("✓ ALLOW")
         acc_btn.setStyleSheet("background-color: #30D158; color: #08080A; border: none; padding: 6px 14px;")
         acc_btn.clicked.connect(self._on_approve_clicked)
         ap_l.addWidget(acc_btn)
@@ -635,16 +636,26 @@ class DashboardWindow(QMainWindow):
             self._kick_btn.setEnabled(False)
         self._devices_combo.blockSignals(False)
 
+    def _refresh_approval_banner(self) -> None:
+        if self._pending_queue:
+            cid, label, peer_ip = self._pending_queue[0]
+            self._pending_conn_id = cid
+            extra = f" (+{len(self._pending_queue) - 1} waiting)" if len(self._pending_queue) > 1 else ""
+            self._approval_lbl.setText(f"⚠ {label} ({peer_ip}) wants to connect{extra}")
+            self._approval_frame.show()
+        else:
+            self._pending_conn_id = None
+            self._approval_frame.hide()
+
     def show_approval_request(self, conn_id: str, device_name: str, peer_ip: str) -> None:
-        self._pending_conn_id = conn_id
-        self._approval_lbl.setText(f"⚠ '{device_name}' ({peer_ip}) wants to connect")
-        self._approval_frame.show()
+        self._pending_queue = [x for x in self._pending_queue if x[0] != conn_id]
+        self._pending_queue.append((conn_id, device_name, peer_ip))
+        self._refresh_approval_banner()
         self._restore_window()
 
     def clear_approval_request(self, conn_id: str) -> None:
-        if self._pending_conn_id == conn_id:
-            self._pending_conn_id = None
-            self._approval_frame.hide()
+        self._pending_queue = [x for x in self._pending_queue if x[0] != conn_id]
+        self._refresh_approval_banner()
 
     def _on_approve_clicked(self) -> None:
         if self._pending_conn_id:

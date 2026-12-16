@@ -30,6 +30,7 @@
       <header class="topbar">
         <div class="topbar-row1">
           <div class="brand">
+            <span class="device-num-badge" id="deviceNumBadge">#--</span>
             <span class="status-dot" id="connDot"></span>
             <div class="brand-text">
               <span class="brand-name">AIR MOUSE</span>
@@ -402,6 +403,18 @@
       <div class="sheet-footer">
         <button class="sheet-back-btn" id="closeSettingsBottomBtn" type="button">← BACK TO REMOTE</button>
       </div>
+    </div>
+  </div>
+
+  <!-- STRICT ALLOW-LOCK GATE (Blocks all hover, move & settings until PC clicks ALLOW) -->
+  <div class="approval-gate show" id="approvalGate" role="dialog" aria-modal="true" aria-label="Waiting for PC Approval">
+    <div class="approval-card">
+      <div class="approval-num-circle" id="gateDeviceNum">#--</div>
+      <h2 class="approval-title" id="gateTitle">WAITING FOR PC APPROVAL</h2>
+      <p class="approval-desc" id="gateDesc">
+        Click <strong>✓ ALLOW</strong> on your laptop to unlock cursor movement, hovering, and all settings for this phone.
+      </p>
+      <div class="approval-status-pill" id="gateStatusPill">● CONNECTING TO PC...</div>
     </div>
   </div>
 
