@@ -1,0 +1,1551 @@
+/* ==========================================================================
+   AIR MOUSE — Ultra-Low-Latency Gyro + 360° Joystick + Live Screen Keyboard
+   + Drag-and-Drop Edit Layout Mode + Zero-Lag GPU One-Hand Mode
+   ========================================================================== */
+
+(() => {
+  "use strict";
+
+  const OP_MOVE = 0x01;
+  const OP_SCROLL = 0x03;
+
+  const moveBuf = new ArrayBuffer(10);
+  const moveView = new DataView(moveBuf);
+  const scrollBuf = new ArrayBuffer(3);
+  const scrollView = new DataView(scrollBuf);
+
+  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  // ---------- Block Browser Double-Tap / Triple-Tap / Pinch Zoom ----------
+  document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("gestureend", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("dblclick", (e) => {
+    if (!e.target.closest("input, textarea")) e.preventDefault();
+  }, { passive: false });
+  let _lastTouchEnd = 0;
+  document.addEventListener("touchend", (e) => {
+    if (e.target.closest("input, textarea")) return;
+    const now = performance.now();
+    if (now - _lastTouchEnd < 360) e.preventDefault();
+    _lastTouchEnd = now;
+  }, { passive: false });
+
+  // ---------- Cookie + LocalStorage Dual Persistence ----------
+  function getCookie(name) {
+    const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+  function setCookie(name, val) {
+    try {
+      document.cookie = `${name}=${encodeURIComponent(val)}; max-age=31536000; path=/; SameSite=Lax`;
+    } catch (_) {}
+  }
+  function readPref(key, fallback) {
+    const ls = localStorage.getItem(key);
+    if (ls !== null) return ls;
+    const ck = getCookie(key);
+    if (ck !== null) return ck;
+    return fallback;
+  }
+  function writePref(key, val) {
+    const s = String(val);
+    try { localStorage.setItem(key, s); } catch (_) {}
+    setCookie(key, s);
+  }
+
+  function detectDeviceModel() {
+    const ua = navigator.userAgent || "";
+    if (/iPhone/i.test(ua)) return "iPhone";
+    if (/iPad/i.test(ua)) return "iPad";
+    const m = ua.match(/Android[^;]*;\s*([^)]+)\)/i);
+    if (m && m[1]) {
+      const cleaned = m[1].replace(/Build\/.*$/i, "").trim();
+      if (cleaned) return cleaned.slice(0, 26);
+    }
+    if (/Android/i.test(ua)) return "Android";
+    return "Mobile Web";
+  }
+
+  function getOrCreateDeviceId() {
+    let id = readPref("airmouse_device_id", "");
+    if (!id) {
+      id = "dev_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+      writePref("airmouse_device_id", id);
+    }
+    return id;
+  }
+
+  function getDeviceFingerprint() {
+    const model = detectDeviceModel().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const sw = Math.min(screen.width || 0, screen.height || 0);
+    const sh = Math.max(screen.width || 0, screen.height || 0);
+    return `fp_${model}_${sw}x${sh}`;
+  }
+
+  const URL_TOKEN = new URLSearchParams(location.search).get("token") || "";
+
+  const DEFAULT_LAYOUT = {
+    sections: ["grid", "joystick", "extras"],
+    tiles: ["pen", "erase", "undo", "click"],
+    extras: ["recenter", "slides"],
+  };
+
+  function loadSavedLayout() {
+    try {
+      const raw = localStorage.getItem("airmouse_layout_v1");
+      if (!raw) return JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
+      const parsed = JSON.parse(raw);
+      return {
+        sections: Array.isArray(parsed.sections) && parsed.sections.length === 3 ? parsed.sections : [...DEFAULT_LAYOUT.sections],
+        tiles: Array.isArray(parsed.tiles) && parsed.tiles.length === 4 ? parsed.tiles : [...DEFAULT_LAYOUT.tiles],
+        extras: Array.isArray(parsed.extras) && parsed.extras.length === 2 ? parsed.extras : [...DEFAULT_LAYOUT.extras],
+      };
+    } catch (_) {
+      return JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
+    }
+  }
+
+  // ---------- App State ----------
+  const state = {
+    ws: null,
+    connected: false,
+    approved: false,
+    serverStopped: false,
+    kicked: false,
+    deviceId: getOrCreateDeviceId(),
+    fingerprint: getDeviceFingerprint(),
+    deviceName: readPref("airmouse_device_name", detectDeviceModel()),
+    allowClicking: false,
+    theme: readPref("airmouse_theme", "nothing"),
+
+    gyroActive: false,
+    gyroPermissionGranted: false,
+    sensitivity: parseFloat(readPref("airmouse_sens", "1.0")),
+    invertX: readPref("airmouse_invx", "0") === "1",
+    invertY: readPref("airmouse_invy", "0") === "1",
+    swapXY: readPref("airmouse_swapxy", "0") === "1",
+    lastMotionTime: 0,
+    lastOrientAlpha: null,
+    lastOrientBeta: null,
+    receivedRotationRate: false,
+    scrollHolding: false,
+    scrollAccum: 0,
+    pendingDx: 0,
+    pendingDy: 0,
+
+    penTool: readPref("airmouse_tool", "pen"),
+    penColor: readPref("airmouse_color", "#FF2A2A"),
+    penWidth: parseInt(readPref("airmouse_width", "5"), 10) || 5,
+    spotEraserActive: false,
+    triggerPressed: false,
+    joyActive: false,
+    joyDrawOnPress: readPref("airmouse_joydraw", "1") !== "0",
+    joyNx: 0,
+    joyNy: 0,
+    backdrop: "transparent",
+
+    kbdOpen: false,
+    kbdFontSize: parseInt(readPref("airmouse_kbdsize", "36"), 10) || 36,
+    kbdDirty: false,
+    cursorMovedSinceTextAnchor: false,
+
+    editMode: false,
+    layout: loadSavedLayout(),
+
+    autoFullscreen: readPref("airmouse_autofs", "1") !== "0",
+    autoFsAttempted: false,
+
+    oneHand: readPref("airmouse_onehand", "0") === "1",
+    oneHandSide: readPref("airmouse_ohside", "right"),
+    oneHandTopRatio: parseFloat(readPref("airmouse_ohtop", "0.22")),
+    ohX: 10,
+    ohY: 120,
+  };
+
+  // ---------- DOM References ----------
+  const el = {
+    html: document.documentElement,
+    appShell: document.getElementById("appShell"),
+    ohGrip: document.getElementById("ohGrip"),
+    ohSnapLeft: document.getElementById("ohSnapLeft"),
+    ohSnapRight: document.getElementById("ohSnapRight"),
+    ohExitBtn: document.getElementById("ohExitBtn"),
+
+    connDot: document.getElementById("connDot"),
+    connLabel: document.getElementById("connLabel"),
+    gyroToggleBtn: document.getElementById("gyroToggleBtn"),
+    gyroBtnText: document.getElementById("gyroBtnText"),
+    gyroBanner: document.getElementById("gyroBanner"),
+    allowClickTopBtn: document.getElementById("allowClickTopBtn"),
+    allowClickTopText: document.getElementById("allowClickTopText"),
+    approvalBanner: document.getElementById("approvalBanner"),
+    approvalBannerText: document.getElementById("approvalBannerText"),
+    oneHandBtn: document.getElementById("oneHandBtn"),
+    fullscreenBtn: document.getElementById("fullscreenBtn"),
+    keyboardBtn: document.getElementById("keyboardBtn"),
+    editLayoutBtn: document.getElementById("editLayoutBtn"),
+    settingsBtn: document.getElementById("settingsBtn"),
+
+    resetLayoutBtn: document.getElementById("resetLayoutBtn"),
+    doneEditBtn: document.getElementById("doneEditBtn"),
+
+    kbdPanel: document.getElementById("kbdPanel"),
+    kbdInput: document.getElementById("kbdInput"),
+    kbdSizes: document.getElementById("kbdSizes"),
+    kbdDoneBtn: document.getElementById("kbdDoneBtn"),
+    kbdUndoBtn: document.getElementById("kbdUndoBtn"),
+
+    sectionsContainer: document.getElementById("sectionsContainer"),
+    gridControls: document.getElementById("gridControls"),
+    extraBar: document.getElementById("extraBar"),
+
+    btnPen: document.getElementById("btnPen"),
+    penColorChip: document.getElementById("penColorChip"),
+    penLabel: document.getElementById("penLabel"),
+
+    btnErase: document.getElementById("btnErase"),
+    eraseBadge: document.getElementById("eraseBadge"),
+    eraseLabel: document.getElementById("eraseLabel"),
+
+    btnUndo: document.getElementById("btnUndo"),
+    redoTrigger: document.getElementById("redoTrigger"),
+    btnClick: document.getElementById("btnClick"),
+
+    btnDrawTrigger: document.getElementById("btnDrawTrigger"),
+    joyArena: document.getElementById("joyArena"),
+    joyKnob: document.getElementById("joyKnob"),
+    joyModePill: document.getElementById("joyModePill"),
+    triggerDot: document.getElementById("triggerDot"),
+    triggerTitle: document.getElementById("triggerTitle"),
+    triggerSub: document.getElementById("triggerSub"),
+    triggerToolPill: document.getElementById("triggerToolPill"),
+
+    btnExtra1: document.getElementById("btnExtra1"),
+    btnExtra2: document.getElementById("btnExtra2"),
+
+    penSheetBackdrop: document.getElementById("penSheetBackdrop"),
+    closePenSheet: document.getElementById("closePenSheet"),
+    toolGrid: document.getElementById("toolGrid"),
+    colorRow: document.getElementById("colorRow"),
+    widthSlider: document.getElementById("widthSlider"),
+    widthVal: document.getElementById("widthVal"),
+
+    settingsBackdrop: document.getElementById("settingsBackdrop"),
+    closeSettingsSheet: document.getElementById("closeSettingsSheet"),
+    sensSlider: document.getElementById("sensSlider"),
+    sensVal: document.getElementById("sensVal"),
+    invertXBtn: document.getElementById("invertXBtn"),
+    invertYBtn: document.getElementById("invertYBtn"),
+    swapXYBtn: document.getElementById("swapXYBtn"),
+    settingsOneHandBtn: document.getElementById("settingsOneHandBtn"),
+    settingsAllowClickBtn: document.getElementById("settingsAllowClickBtn"),
+    phoneNameInput: document.getElementById("phoneNameInput"),
+    saveSettingsBtn: document.getElementById("saveSettingsBtn"),
+    autoFsBtn: document.getElementById("autoFsBtn"),
+    settingsFsNowBtn: document.getElementById("settingsFsNowBtn"),
+    quitServerBtn: document.getElementById("quitServerBtn"),
+
+    toast: document.getElementById("toast"),
+  };
+
+  // ---------- Helpers ----------
+  let toastTimer = null;
+  function showToast(msg) {
+    el.toast.textContent = msg;
+    el.toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.remove("show"), 1550);
+  }
+
+  function haptic(ms = 12) {
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_) {}
+  }
+
+  function detectDeviceName() {
+    return state.deviceName || detectDeviceModel();
+  }
+
+  function exportProfileObject() {
+    return {
+      deviceName: state.deviceName,
+      theme: state.theme,
+      sensitivity: state.sensitivity,
+      invertX: state.invertX,
+      invertY: state.invertY,
+      swapXY: state.swapXY,
+      penTool: state.penTool,
+      penColor: state.penColor,
+      penWidth: state.penWidth,
+      kbdFontSize: state.kbdFontSize,
+      joyDrawOnPress: state.joyDrawOnPress,
+      autoFullscreen: state.autoFullscreen,
+      oneHand: state.oneHand,
+      oneHandSide: state.oneHandSide,
+      oneHandTopRatio: state.oneHandTopRatio,
+      layout: state.layout,
+    };
+  }
+
+  function persistLocalProfile() {
+    writePref("airmouse_device_name", state.deviceName);
+    writePref("airmouse_theme", state.theme);
+    writePref("airmouse_sens", state.sensitivity);
+    writePref("airmouse_invx", state.invertX ? "1" : "0");
+    writePref("airmouse_invy", state.invertY ? "1" : "0");
+    writePref("airmouse_swapxy", state.swapXY ? "1" : "0");
+    writePref("airmouse_tool", state.penTool);
+    writePref("airmouse_color", state.penColor);
+    writePref("airmouse_width", state.penWidth);
+    writePref("airmouse_kbdsize", state.kbdFontSize);
+    writePref("airmouse_joydraw", state.joyDrawOnPress ? "1" : "0");
+    writePref("airmouse_autofs", state.autoFullscreen ? "1" : "0");
+    writePref("airmouse_onehand", state.oneHand ? "1" : "0");
+    writePref("airmouse_ohside", state.oneHandSide);
+    writePref("airmouse_ohtop", state.oneHandTopRatio.toFixed(3));
+    try { localStorage.setItem("airmouse_layout_v1", JSON.stringify(state.layout)); } catch (_) {}
+  }
+
+  let _autoSaveTimer = null;
+  function scheduleSaveProfileToServer(immediate = false) {
+    persistLocalProfile();
+    clearTimeout(_autoSaveTimer);
+    if (immediate) {
+      if (state.connected && state.approved) {
+        sendJson({ type: "save_profile", profile: exportProfileObject() });
+      }
+      return;
+    }
+    _autoSaveTimer = setTimeout(() => {
+      if (state.connected && state.approved) {
+        sendJson({ type: "save_profile", profile: exportProfileObject() });
+      }
+    }, 350);
+  }
+
+  function applyIncomingProfile(p) {
+    if (!p || typeof p !== "object") return;
+    if (typeof p.deviceName === "string" && p.deviceName.trim()) state.deviceName = p.deviceName.trim().slice(0, 28);
+    if (typeof p.theme === "string") applyTheme(p.theme);
+    if (typeof p.sensitivity === "number") state.sensitivity = p.sensitivity;
+    if (typeof p.invertX === "boolean") state.invertX = p.invertX;
+    if (typeof p.invertY === "boolean") state.invertY = p.invertY;
+    if (typeof p.swapXY === "boolean") state.swapXY = p.swapXY;
+    if (typeof p.penTool === "string") state.penTool = p.penTool;
+    if (typeof p.penColor === "string") state.penColor = p.penColor;
+    if (typeof p.penWidth === "number") state.penWidth = p.penWidth;
+    if (typeof p.kbdFontSize === "number") state.kbdFontSize = p.kbdFontSize;
+    if (typeof p.joyDrawOnPress === "boolean") state.joyDrawOnPress = p.joyDrawOnPress;
+    if (typeof p.autoFullscreen === "boolean") state.autoFullscreen = p.autoFullscreen;
+    if (p.layout && Array.isArray(p.layout.sections) && Array.isArray(p.layout.tiles) && Array.isArray(p.layout.extras)) {
+      state.layout = p.layout;
+      applyLayoutFromState();
+    }
+    if (typeof p.oneHandSide === "string") state.oneHandSide = p.oneHandSide;
+    if (typeof p.oneHandTopRatio === "number") state.oneHandTopRatio = p.oneHandTopRatio;
+    if (typeof p.oneHand === "boolean") applyOneHandMode(p.oneHand, false);
+    persistLocalProfile();
+    syncSettingsUI();
+    updateFullscreenUI();
+    updateToolUI();
+    showToast(`LOADED ${state.deviceName.toUpperCase()} PROFILE`);
+  }
+
+  function updateAllowClickingUI() {
+    el.allowClickTopBtn.classList.toggle("active", state.allowClicking);
+    el.allowClickTopText.textContent = state.allowClicking ? "CLICK ON" : "CLICK OFF";
+    el.settingsAllowClickBtn.classList.toggle("active", state.allowClicking);
+    el.settingsAllowClickBtn.textContent = state.allowClicking
+      ? "ALLOW CLICKING APPS: ON (PC MOUSE ACTIVE)"
+      : "ALLOW CLICKING APPS: OFF (WHITEBOARD ONLY)";
+  }
+
+  function toggleAllowClicking() {
+    haptic(14);
+    state.allowClicking = !state.allowClicking;
+    updateAllowClickingUI();
+    sendJson({ type: "set_allow_clicking", enabled: state.allowClicking });
+    showToast(state.allowClicking ? "CLICKING ON (PC MOUSE)" : "WHITEBOARD ONLY (CLICKING OFF)");
+  }
+
+  el.allowClickTopBtn.addEventListener("click", toggleAllowClicking);
+  el.settingsAllowClickBtn.addEventListener("click", toggleAllowClicking);
+
+  el.saveSettingsBtn.addEventListener("click", () => {
+    haptic(16);
+    const nameVal = el.phoneNameInput.value.trim();
+    if (nameVal) state.deviceName = nameVal.slice(0, 28);
+    scheduleSaveProfileToServer(true);
+    showToast("SETTINGS SAVED FOR THIS PHONE ✓");
+  });
+
+  // ---------- Theme ----------
+  function applyTheme(theme) {
+    state.theme = theme === "iphone" ? "iphone" : "nothing";
+    el.html.setAttribute("data-theme", state.theme);
+    localStorage.setItem("airmouse_theme", state.theme);
+    document.querySelectorAll("[data-set-theme]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.setTheme === state.theme);
+    });
+  }
+
+  document.querySelectorAll("[data-set-theme]").forEach((b) => {
+    b.addEventListener("click", () => {
+      haptic(10);
+      applyTheme(b.dataset.setTheme);
+      scheduleSaveProfileToServer();
+    });
+  });
+
+  // ---------- CUSTOMIZABLE EDIT LAYOUT MODE ----------
+  function saveLayout() {
+    localStorage.setItem("airmouse_layout_v1", JSON.stringify(state.layout));
+    scheduleSaveProfileToServer();
+  }
+
+  function applyLayoutFromState() {
+    // Reorder sections
+    for (const secKey of state.layout.sections) {
+      const node = el.sectionsContainer.querySelector(`[data-section="${secKey}"]`);
+      if (node) el.sectionsContainer.appendChild(node);
+    }
+    // Reorder 2x2 grid tiles
+    for (const tileKey of state.layout.tiles) {
+      const node = el.gridControls.querySelector(`[data-tile="${tileKey}"]`);
+      if (node) el.gridControls.appendChild(node);
+    }
+    // Reorder extra buttons
+    for (const extKey of state.layout.extras) {
+      const node = el.extraBar.querySelector(`[data-extra="${extKey}"]`);
+      if (node) el.extraBar.appendChild(node);
+    }
+  }
+
+  function setEditMode(enabled) {
+    state.editMode = !!enabled;
+    el.appShell.classList.toggle("edit-mode", state.editMode);
+    el.editLayoutBtn.classList.toggle("active", state.editMode);
+    if (state.editMode) {
+      if (state.kbdOpen) closeKeyboardPanel(true);
+      showToast("EDIT MODE · DRAG TILES OR MOVE SECTIONS");
+    } else {
+      saveLayout();
+      showToast("LAYOUT SAVED");
+    }
+  }
+
+  el.editLayoutBtn.addEventListener("click", () => {
+    haptic(12);
+    setEditMode(!state.editMode);
+  });
+  el.doneEditBtn.addEventListener("click", () => {
+    haptic(12);
+    setEditMode(false);
+  });
+  el.resetLayoutBtn.addEventListener("click", () => {
+    haptic(14);
+    state.layout = JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
+    applyLayoutFromState();
+    saveLayout();
+    showToast("LAYOUT RESET TO DEFAULT");
+  });
+
+  // Section Up / Down arrows in Edit Mode
+  el.sectionsContainer.querySelectorAll(".sec-move-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const secEl = btn.closest(".layout-section");
+      if (!secEl) return;
+      const key = secEl.dataset.section;
+      const idx = state.layout.sections.indexOf(key);
+      if (idx < 0) return;
+      const dir = btn.dataset.dir === "up" ? -1 : 1;
+      const target = idx + dir;
+      if (target < 0 || target >= state.layout.sections.length) return;
+      [state.layout.sections[idx], state.layout.sections[target]] = [state.layout.sections[target], state.layout.sections[idx]];
+      applyLayoutFromState();
+      saveLayout();
+      haptic(10);
+    });
+  });
+
+  // Pointer Drag-and-Drop swapping for 2x2 tiles & Extra buttons in Edit Mode
+  function setupContainerTileSwap(container, attrName, listKey) {
+    let dragEl = null;
+    let dragPointer = null;
+    let overEl = null;
+
+    container.addEventListener("pointerdown", (e) => {
+      if (!state.editMode) return;
+      const item = e.target.closest(`[${attrName}]`);
+      if (!item) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragEl = item;
+      dragPointer = e.pointerId;
+      try { container.setPointerCapture(e.pointerId); } catch (_) {}
+      dragEl.classList.add("dragging-tile");
+      haptic(12);
+    }, true);
+
+    container.addEventListener("pointermove", (e) => {
+      if (!dragEl || e.pointerId !== dragPointer) return;
+      e.preventDefault();
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      const target = hit ? hit.closest(`[${attrName}]`) : null;
+      if (overEl && overEl !== target) overEl.classList.remove("drop-target");
+      if (target && target !== dragEl && container.contains(target)) {
+        overEl = target;
+        overEl.classList.add("drop-target");
+      } else {
+        overEl = null;
+      }
+    }, true);
+
+    const endSwap = (e) => {
+      if (!dragEl || e.pointerId !== dragPointer) return;
+      dragEl.classList.remove("dragging-tile");
+      if (overEl) {
+        overEl.classList.remove("drop-target");
+        const k1 = dragEl.getAttribute(attrName);
+        const k2 = overEl.getAttribute(attrName);
+        const arr = state.layout[listKey];
+        const i1 = arr.indexOf(k1);
+        const i2 = arr.indexOf(k2);
+        if (i1 >= 0 && i2 >= 0 && i1 !== i2) {
+          [arr[i1], arr[i2]] = [arr[i2], arr[i1]];
+          applyLayoutFromState();
+          saveLayout();
+          haptic(16);
+        }
+      }
+      dragEl = null;
+      overEl = null;
+      dragPointer = null;
+    };
+
+    container.addEventListener("pointerup", endSwap, true);
+    container.addEventListener("pointercancel", endSwap, true);
+  }
+
+  setupContainerTileSwap(el.gridControls, "data-tile", "tiles");
+  setupContainerTileSwap(el.extraBar, "data-extra", "extras");
+
+  // ---------- GPU-ACCELERATED ZERO-LAG ONE-HAND MODE ----------
+  function setOneHandTransform(x, y, animate) {
+    state.ohX = x;
+    state.ohY = y;
+    el.appShell.classList.toggle("snapping", !!animate);
+    el.appShell.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+  }
+
+  function positionOneHandShell(animate = true) {
+    if (!state.oneHand) {
+      el.appShell.style.width = "";
+      el.appShell.style.transform = "";
+      el.appShell.classList.remove("snapping");
+      return;
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = Math.max(255, Math.min(312, Math.round(vw * 0.74)));
+    el.appShell.style.width = `${w}px`;
+
+    const h = el.appShell.offsetHeight || Math.round(vh * 0.68);
+    const padX = 10;
+    const maxTop = Math.max(12, vh - h - 14);
+    const topPx = Math.max(12, Math.min(maxTop, Math.round(state.oneHandTopRatio * vh)));
+    const leftPx = state.oneHandSide === "left" ? padX : Math.max(padX, vw - w - padX);
+    setOneHandTransform(leftPx, topPx, animate);
+  }
+
+  function applyOneHandMode(enabled, announce = false) {
+    state.oneHand = !!enabled;
+    localStorage.setItem("airmouse_onehand", state.oneHand ? "1" : "0");
+    el.appShell.classList.toggle("one-hand", state.oneHand);
+    el.oneHandBtn.classList.toggle("active", state.oneHand);
+    el.settingsOneHandBtn.textContent = `1-HAND: ${state.oneHand ? "ON" : "OFF"}`;
+    el.settingsOneHandBtn.classList.toggle("active", state.oneHand);
+    positionOneHandShell(true);
+    if (announce) showToast(state.oneHand ? `ONE-HAND (${state.oneHandSide.toUpperCase()})` : "FULL SCREEN");
+  }
+
+  el.oneHandBtn.addEventListener("click", () => { haptic(12); applyOneHandMode(!state.oneHand, true); scheduleSaveProfileToServer(); });
+  el.settingsOneHandBtn.addEventListener("click", () => { haptic(12); applyOneHandMode(!state.oneHand, true); scheduleSaveProfileToServer(); });
+  el.ohExitBtn.addEventListener("click", () => { haptic(12); applyOneHandMode(false, true); scheduleSaveProfileToServer(); });
+  el.ohSnapLeft.addEventListener("click", () => {
+    haptic(10);
+    state.oneHandSide = "left";
+    localStorage.setItem("airmouse_ohside", "left");
+    positionOneHandShell(true);
+    scheduleSaveProfileToServer();
+  });
+  el.ohSnapRight.addEventListener("click", () => {
+    haptic(10);
+    state.oneHandSide = "right";
+    localStorage.setItem("airmouse_ohside", "right");
+    positionOneHandShell(true);
+    scheduleSaveProfileToServer();
+  });
+
+  // Pure transform GPU dragging (zero layout reflow -> buttery smooth!)
+  let ohDragging = false, ohDragPointer = null;
+  let ohStartX = 0, ohStartY = 0, ohOrigX = 0, ohOrigY = 0, ohW = 280, ohH = 440;
+
+  el.ohGrip.addEventListener("pointerdown", (e) => {
+    if (!state.oneHand) return;
+    e.preventDefault();
+    ohDragging = true;
+    ohDragPointer = e.pointerId;
+    try { el.ohGrip.setPointerCapture(e.pointerId); } catch (_) {}
+    el.appShell.classList.remove("snapping");
+    ohStartX = e.clientX;
+    ohStartY = e.clientY;
+    ohOrigX = state.ohX;
+    ohOrigY = state.ohY;
+    ohW = el.appShell.offsetWidth;
+    ohH = el.appShell.offsetHeight;
+  });
+
+  el.ohGrip.addEventListener("pointermove", (e) => {
+    if (!ohDragging || e.pointerId !== ohDragPointer) return;
+    e.preventDefault();
+    const nx = Math.max(6, Math.min(window.innerWidth - ohW - 6, ohOrigX + (e.clientX - ohStartX)));
+    const ny = Math.max(10, Math.min(window.innerHeight - ohH - 10, ohOrigY + (e.clientY - ohStartY)));
+    setOneHandTransform(nx, ny, false);
+  });
+
+  const endOhDrag = (e) => {
+    if (!ohDragging || e.pointerId !== ohDragPointer) return;
+    ohDragging = false;
+    ohDragPointer = null;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    state.oneHandSide = (state.ohX + ohW * 0.5) < vw * 0.5 ? "left" : "right";
+    state.oneHandTopRatio = Math.max(0.02, Math.min(0.6, state.ohY / Math.max(1, vh)));
+    localStorage.setItem("airmouse_ohside", state.oneHandSide);
+    localStorage.setItem("airmouse_ohtop", state.oneHandTopRatio.toFixed(3));
+    positionOneHandShell(true);
+    haptic(10);
+  };
+  el.ohGrip.addEventListener("pointerup", endOhDrag);
+  el.ohGrip.addEventListener("pointercancel", endOhDrag);
+
+  window.addEventListener("resize", () => { if (state.oneHand) positionOneHandShell(false); });
+
+  // ---------- FULLSCREEN MODE (Auto-Enter on First Touch + 1-Tap Toggle) ----------
+  function isFullscreenNow() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function updateFullscreenUI() {
+    const active = isFullscreenNow();
+    el.fullscreenBtn.classList.toggle("active", active);
+    el.settingsFsNowBtn.textContent = active ? "EXIT FULLSCREEN" : "ENTER FULLSCREEN ⛶";
+    el.autoFsBtn.textContent = `AUTO FULLSCREEN: ${state.autoFullscreen ? "ON" : "OFF"}`;
+    el.autoFsBtn.classList.toggle("active", state.autoFullscreen);
+  }
+
+  async function enterFullscreen(showFeedback = false) {
+    const docEl = document.documentElement;
+    const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+    if (typeof req === "function") {
+      try {
+        await req.call(docEl, { navigationUI: "hide" });
+        updateFullscreenUI();
+        if (showFeedback) showToast("FULLSCREEN ON");
+        return true;
+      } catch (_) {
+        try {
+          await req.call(docEl);
+          updateFullscreenUI();
+          if (showFeedback) showToast("FULLSCREEN ON");
+          return true;
+        } catch (__) {}
+      }
+    }
+    // iPhone Safari fallback: minimize toolbar & guide Add to Home Screen for bar-free PWA
+    try { window.scrollTo(0, 1); } catch (_) {}
+    if (showFeedback) {
+      showToast(isIOS ? "iPHONE: SHARE ↑ → ADD TO HOME SCREEN" : "FULLSCREEN UNAVAILABLE");
+    }
+    return false;
+  }
+
+  async function toggleFullscreen() {
+    haptic(12);
+    if (isFullscreenNow()) {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exitFn) { try { await exitFn.call(document); } catch (_) {} }
+      updateFullscreenUI();
+      showToast("FULLSCREEN OFF");
+    } else {
+      await enterFullscreen(true);
+    }
+  }
+
+  el.fullscreenBtn.addEventListener("click", toggleFullscreen);
+  el.settingsFsNowBtn.addEventListener("click", toggleFullscreen);
+  el.autoFsBtn.addEventListener("click", () => {
+    haptic(10);
+    state.autoFullscreen = !state.autoFullscreen;
+    localStorage.setItem("airmouse_autofs", state.autoFullscreen ? "1" : "0");
+    updateFullscreenUI();
+  });
+  document.addEventListener("fullscreenchange", updateFullscreenUI);
+  document.addEventListener("webkitfullscreenchange", updateFullscreenUI);
+
+  // Auto-enter fullscreen silently on the very first user tap anywhere (browser gesture requirement)
+  function onFirstGestureForFullscreen() {
+    if (state.autoFsAttempted) return;
+    state.autoFsAttempted = true;
+    if (state.autoFullscreen && !isFullscreenNow()) {
+      enterFullscreen(false);
+    }
+  }
+  document.addEventListener("pointerdown", onFirstGestureForFullscreen, { passive: true, once: true });
+
+  // ---------- LIVE SCREEN KEYBOARD (Types directly at exact cursor position!) ----------
+  function openKeyboardPanel() {
+    if (state.editMode) setEditMode(false);
+    state.kbdOpen = true;
+    state.kbdDirty = false;
+    state.cursorMovedSinceTextAnchor = false;
+    el.kbdPanel.classList.add("open");
+    el.keyboardBtn.classList.add("active");
+    el.kbdInput.value = "";
+    sendJson({ type: "text_begin", color: state.penColor, fontSize: state.kbdFontSize });
+    setTimeout(() => el.kbdInput.focus(), 40);
+    showToast("TYPE TO WRITE AT CURSOR");
+  }
+
+  function closeKeyboardPanel(commit = true) {
+    if (!state.kbdOpen) return;
+    state.kbdOpen = false;
+    el.kbdPanel.classList.remove("open");
+    el.keyboardBtn.classList.remove("active");
+    el.kbdInput.blur();
+    if (commit) sendJson({ type: "text_commit" });
+    else sendJson({ type: "text_cancel" });
+    el.kbdInput.value = "";
+    state.kbdDirty = false;
+  }
+
+  el.keyboardBtn.addEventListener("click", () => {
+    haptic(12);
+    if (state.kbdOpen) closeKeyboardPanel(true);
+    else openKeyboardPanel();
+  });
+
+  el.kbdDoneBtn.addEventListener("click", () => {
+    haptic(12);
+    closeKeyboardPanel(true);
+    showToast("TEXT PLACED ON SCREEN");
+  });
+
+  el.kbdUndoBtn.addEventListener("click", () => {
+    haptic(12);
+    if (el.kbdInput.value.length > 0) {
+      el.kbdInput.value = "";
+      sendJson({ type: "text_cancel" });
+      sendJson({ type: "text_begin", color: state.penColor, fontSize: state.kbdFontSize });
+    } else {
+      sendJson({ type: "undo" });
+    }
+    showToast("UNDO TEXT");
+  });
+
+  el.kbdSizes.querySelectorAll(".kbd-sz").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic(10);
+      state.kbdFontSize = parseInt(btn.dataset.size, 10);
+      el.kbdSizes.querySelectorAll(".kbd-sz").forEach((b) => b.classList.toggle("active", b === btn));
+      sendJson({ type: "text_update", text: el.kbdInput.value, color: state.penColor, fontSize: state.kbdFontSize });
+    });
+  });
+
+  el.kbdInput.addEventListener("input", () => {
+    if (!state.kbdOpen) return;
+    // If user moved cursor with joystick/gyro and then started typing fresh, anchor at new cursor spot!
+    if (state.cursorMovedSinceTextAnchor) {
+      state.cursorMovedSinceTextAnchor = false;
+      const freshVal = el.kbdInput.value;
+      sendJson({ type: "text_begin", color: state.penColor, fontSize: state.kbdFontSize });
+      sendJson({ type: "text_update", text: freshVal, color: state.penColor, fontSize: state.kbdFontSize });
+      return;
+    }
+    state.kbdDirty = el.kbdInput.value.length > 0;
+    sendJson({ type: "text_update", text: el.kbdInput.value, color: state.penColor, fontSize: state.kbdFontSize });
+  });
+
+  // ---------- WebSocket Bridge ----------
+  let reconnectTimer = null;
+  let pingTimer = null;
+
+  function sendJson(obj) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify(obj));
+    }
+  }
+
+  function syncToolConfigToPC() {
+    sendJson({ type: "tool_cfg", tool: currentDrawTool(), color: state.penColor, width: state.penWidth });
+  }
+
+  function sendBinaryMove(dx, dy) {
+    const ws = state.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (ws.bufferedAmount > 1024) return false;
+    moveView.setUint8(0, OP_MOVE);
+    moveView.setFloat32(1, dx, true);
+    moveView.setFloat32(5, dy, true);
+    moveView.setUint8(9, state.triggerPressed ? 1 : 0);
+    ws.send(moveBuf);
+    return true;
+  }
+
+  function sendBinaryScroll(delta) {
+    const ws = state.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount > 1024) return;
+    scrollView.setUint8(0, OP_SCROLL);
+    scrollView.setInt16(1, Math.max(-32767, Math.min(32767, delta | 0)), true);
+    ws.send(scrollBuf);
+  }
+
+  let lastFrameTime = performance.now();
+  function flushLoop(now) {
+    const dt = Math.min(0.05, Math.max(0.004, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
+
+    if (state.connected) {
+      // Optional smooth rim-glide ONLY when finger is pressed all the way at the outer edge (>86%)
+      if (state.joyActive) {
+        const edgeMag = Math.max(Math.abs(state.joyNx), Math.abs(state.joyNy));
+        if (edgeMag > 0.86) {
+          const push = (edgeMag - 0.86) / 0.14;
+          const speed = push * 760 * state.sensitivity;
+          const len = Math.hypot(state.joyNx, state.joyNy) || 1;
+          state.pendingDx += (state.joyNx / len) * speed * dt;
+          state.pendingDy += (state.joyNy / len) * speed * dt;
+        }
+      }
+
+      if (Math.abs(state.pendingDx) >= 0.08 || Math.abs(state.pendingDy) >= 0.08) {
+        if (sendBinaryMove(state.pendingDx, state.pendingDy)) {
+          state.pendingDx = 0;
+          state.pendingDy = 0;
+        }
+      }
+    }
+    requestAnimationFrame(flushLoop);
+  }
+  requestAnimationFrame(flushLoop);
+
+  function connectWS() {
+    if (state.serverStopped || state.kicked) return;
+    clearTimeout(reconnectTimer);
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const tokParam = URL_TOKEN ? `?token=${encodeURIComponent(URL_TOKEN)}` : "";
+    const wsUrl = `${proto}//${location.host}/ws${tokParam}`;
+
+    el.connDot.className = "status-dot";
+    el.connLabel.textContent = "CONNECTING...";
+
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = "arraybuffer";
+    state.ws = ws;
+
+    ws.onopen = () => {
+      state.connected = true;
+      state.approved = false;
+      el.connDot.className = "status-dot connected";
+      el.connLabel.textContent = "VERIFYING...";
+      sendJson({
+        type: "hello",
+        device: detectDeviceName(),
+        deviceId: state.deviceId,
+        fingerprint: state.fingerprint,
+      });
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => sendJson({ type: "ping", t: performance.now() }), 2500);
+    };
+
+    ws.onmessage = (evt) => {
+      if (typeof evt.data !== "string") return;
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "welcome") {
+          if (typeof msg.allowClicking === "boolean") {
+            state.allowClicking = msg.allowClicking;
+            updateAllowClickingUI();
+          }
+        } else if (msg.type === "approved") {
+          state.approved = true;
+          el.approvalBanner.classList.remove("show");
+          if (typeof msg.allowClicking === "boolean") {
+            state.allowClicking = msg.allowClicking;
+            updateAllowClickingUI();
+          }
+          el.connLabel.textContent = "CONNECTED";
+          syncToolConfigToPC();
+        } else if (msg.type === "pending_approval") {
+          state.approved = false;
+          el.connLabel.textContent = "AWAITING APPROVAL";
+          el.approvalBannerText.textContent = "⏳ WAITING FOR PC TO ACCEPT CONNECTION...";
+          el.approvalBanner.classList.add("show");
+          showToast("ACCEPT ON YOUR PC TO CONNECT");
+        } else if (msg.type === "kicked" || msg.type === "denied") {
+          state.kicked = true;
+          state.approved = false;
+          state.connected = false;
+          clearInterval(pingTimer);
+          clearTimeout(reconnectTimer);
+          el.connDot.className = "status-dot error";
+          el.connLabel.textContent = msg.type === "denied" ? "DENIED BY PC" : "REMOVED BY PC";
+          el.approvalBannerText.textContent = `✕ ${msg.reason || "Disconnected by PC — scan new QR"}`;
+          el.approvalBanner.classList.add("show");
+          showToast("DISCONNECTED BY PC");
+        } else if (msg.type === "profile_data" && msg.profile) {
+          applyIncomingProfile(msg.profile);
+        } else if (msg.type === "profile_saved") {
+          // confirmed saved on PC
+        } else if (msg.type === "sync_allow_clicking") {
+          state.allowClicking = !!msg.enabled;
+          updateAllowClickingUI();
+        } else if (msg.type === "pong") {
+          if (state.approved) {
+            const rtt = Math.max(1, Math.round(performance.now() - msg.t));
+            el.connLabel.textContent = `LIVE · ${rtt}MS`;
+          }
+        } else if (msg.type === "sync_backdrop") {
+          state.backdrop = msg.mode;
+          syncBackdropButtons();
+        } else if (msg.type === "server_shutdown") {
+          state.serverStopped = true;
+          state.connected = false;
+          state.approved = false;
+          state.gyroActive = false;
+          clearInterval(pingTimer);
+          clearTimeout(reconnectTimer);
+          el.connDot.className = "status-dot error";
+          el.connLabel.textContent = "SERVER STOPPED";
+          el.gyroToggleBtn.classList.remove("active");
+          el.gyroBtnText.textContent = "OFF";
+          showToast("PC SERVER STOPPED & LOCKED");
+        }
+      } catch (_) {}
+    };
+
+    ws.onclose = () => {
+      state.connected = false;
+      state.approved = false;
+      clearInterval(pingTimer);
+      el.connDot.className = "status-dot error";
+      if (state.serverStopped) { el.connLabel.textContent = "SERVER STOPPED"; return; }
+      if (state.kicked) return;
+      el.connLabel.textContent = "RECONNECTING...";
+      reconnectTimer = setTimeout(connectWS, 1200);
+    };
+
+    ws.onerror = () => ws.close();
+  }
+
+  // ---------- Wake Lock ----------
+  let wakeLock = null;
+  async function requestWakeLock() {
+    try {
+      if ("wakeLock" in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      }
+    } catch (_) {}
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.gyroActive) requestWakeLock();
+  });
+
+  // ---------- Active Tool Helper ----------
+  function currentDrawTool() {
+    return state.spotEraserActive ? "eraser" : state.penTool;
+  }
+
+  function updateToolUI() {
+    const toolNames = { pen: "PEN", marker: "MARKER", highlighter: "HIGHLIGHT", laser: "LASER", calligraphy: "BRUSH" };
+    el.penColorChip.style.background = state.penColor;
+    el.penLabel.textContent = toolNames[state.penTool] || "PEN";
+
+    if (!state.joyDrawOnPress) {
+      el.triggerTitle.textContent = state.joyActive ? "MOVING FAST" : "FAST CURSOR PAD";
+      el.triggerSub.textContent = "Instant 1:1 swipe to move cursor (or type with ⌨)";
+      el.triggerToolPill.textContent = `${toolNames[state.penTool] || "PEN"} · HOVER`;
+    } else if (state.spotEraserActive) {
+      el.btnErase.classList.add("active-erase");
+      el.eraseBadge.textContent = "BRUSH";
+      el.eraseLabel.textContent = "ERASER ON";
+      el.triggerDot.style.background = "#FFFFFF";
+      el.triggerDot.style.boxShadow = "0 0 14px rgba(255,255,255,0.45)";
+      el.triggerTitle.textContent = state.triggerPressed ? "ERASING ●" : "SLIDE TO ERASE";
+      el.triggerSub.textContent = "Instant 1:1 hand movement · Works with Gyro too";
+      el.triggerToolPill.textContent = "SPOT ERASER";
+    } else {
+      el.btnErase.classList.remove("active-erase");
+      el.eraseBadge.textContent = "ALL";
+      el.eraseLabel.textContent = "ERASE";
+      el.triggerDot.style.background = state.penColor;
+      el.triggerDot.style.boxShadow = `0 0 16px ${state.penColor}`;
+      if (state.penTool === "laser") {
+        el.triggerTitle.textContent = state.triggerPressed ? "LASER ACTIVE ●" : "SLIDE FOR LASER";
+        el.triggerSub.textContent = "Instant 1:1 hand movement · Works with Gyro too";
+        el.triggerToolPill.textContent = "LASER POINTER";
+      } else {
+        el.triggerTitle.textContent = state.triggerPressed ? "WRITING ●" : "SLIDE & DRAW FAST";
+        el.triggerSub.textContent = "Instant 1:1 hand movement · Works with Gyro too";
+        el.triggerToolPill.textContent = `${toolNames[state.penTool]} · ${state.penWidth}PX`;
+      }
+    }
+
+    el.joyModePill.textContent = state.joyDrawOnPress ? "DRAW PAD" : "MOVE PAD";
+    el.joyModePill.classList.toggle("cursor-only", !state.joyDrawOnPress);
+    el.btnDrawTrigger.classList.toggle("drawing", state.triggerPressed);
+    el.btnDrawTrigger.classList.toggle("moving-only", state.joyActive && !state.triggerPressed);
+
+    document.querySelectorAll("#toolGrid .tool-chip").forEach((c) => {
+      c.classList.toggle("active", c.dataset.tool === state.penTool && !state.spotEraserActive);
+    });
+    document.querySelectorAll("#colorRow .swatch").forEach((s) => {
+      s.classList.toggle("active", s.dataset.color.toUpperCase() === state.penColor.toUpperCase());
+    });
+    el.widthSlider.value = String(state.penWidth);
+    el.widthVal.textContent = `${state.penWidth} px`;
+    syncToolConfigToPC();
+  }
+
+  // ---------- Portrait-First Gyroscope Air Mouse Engine ----------
+  async function enableGyro() {
+    requestWakeLock();
+    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+      try {
+        const res = await DeviceMotionEvent.requestPermission();
+        if (res !== "granted") { showToast("GYRO PERMISSION DENIED"); return; }
+        if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+          try { await DeviceOrientationEvent.requestPermission(); } catch (_) {}
+        }
+      } catch (_) {
+        showToast("OPEN OVER HTTPS FOR GYRO");
+        return;
+      }
+    }
+
+    if (!state.gyroPermissionGranted) {
+      window.addEventListener("devicemotion", onDeviceMotion, { passive: true });
+      window.addEventListener("deviceorientation", onDeviceOrientation, { passive: true });
+      state.gyroPermissionGranted = true;
+    }
+
+    state.gyroActive = true;
+    state.lastMotionTime = 0;
+    el.gyroBanner.classList.add("hidden");
+    el.gyroToggleBtn.classList.add("active");
+    el.gyroBtnText.textContent = "ON";
+    haptic(18);
+    showToast("GYRO ACTIVE · HOLD UPRIGHT");
+  }
+
+  function toggleGyro() {
+    if (!state.gyroPermissionGranted) { enableGyro(); return; }
+    state.gyroActive = !state.gyroActive;
+    state.lastMotionTime = 0;
+    state.pendingDx = 0;
+    state.pendingDy = 0;
+    if (!state.gyroActive && state.triggerPressed) endPenPress();
+    el.gyroToggleBtn.classList.toggle("active", state.gyroActive);
+    el.gyroBtnText.textContent = state.gyroActive ? "ON" : "OFF";
+    haptic(12);
+    showToast(state.gyroActive ? "GYRO RESUMED" : "GYRO PAUSED");
+  }
+
+  el.gyroBanner.addEventListener("click", enableGyro);
+  el.gyroToggleBtn.addEventListener("click", toggleGyro);
+
+  if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission !== "function") {
+    window.addEventListener("devicemotion", function probe(e) {
+      if (e.rotationRate && (e.rotationRate.alpha || e.rotationRate.beta || e.rotationRate.gamma)) {
+        window.removeEventListener("devicemotion", probe);
+        enableGyro();
+      }
+    }, { passive: true });
+  }
+
+  function onDeviceMotion(e) {
+    if (!state.gyroActive || !state.connected) return;
+    const rr = e.rotationRate;
+    if (!rr) return;
+
+    const a = rr.alpha || 0, b = rr.beta || 0, g = rr.gamma || 0;
+    if (a === 0 && b === 0 && g === 0) return;
+    state.receivedRotationRate = true;
+
+    const now = performance.now();
+    const dt = state.lastMotionTime ? Math.min(0.05, Math.max(0.004, (now - state.lastMotionTime) / 1000)) : 0.016;
+    state.lastMotionTime = now;
+
+    // Unified Portrait (X, Y, Z) axis mapping for BOTH iPhone Safari AND Android Chrome
+    // (modern Chromium on Android & Nothing Phone also maps rotationRate alpha/beta/gamma -> X/Y/Z)
+    const wx = a;
+    const wy = b;
+    const wz = g;
+
+    let yawRate = wz;
+    let pitchRate = wx;
+    const acc = e.accelerationIncludingGravity;
+    if (acc && acc.x !== null && acc.y !== null && acc.z !== null) {
+      const gSign = isIOS ? -1 : 1;
+      const gx = (acc.x || 0) * gSign, gy = (acc.y || 0) * gSign, gz = (acc.z || 0) * gSign;
+      const mag = Math.hypot(gx, gy, gz);
+      if (mag > 1.5) {
+        yawRate = wx * (gx / mag) + wy * (gy / mag) + wz * (gz / mag);
+        pitchRate = wx;
+      }
+    }
+
+    if (state.swapXY) { const tmp = yawRate; yawRate = pitchRate; pitchRate = tmp; }
+
+    if (state.scrollHolding) {
+      if (Math.abs(pitchRate) > 3.0) {
+        state.scrollAccum += pitchRate * dt * 14 * state.sensitivity;
+        const step = Math.trunc(state.scrollAccum);
+        if (Math.abs(step) >= 18) { state.scrollAccum -= step; sendBinaryScroll(step); }
+      }
+      return;
+    }
+
+    const deadzone = 0.85;
+    const speedMag = Math.hypot(yawRate, pitchRate);
+    if (speedMag < deadzone) return;
+
+    const normSpeed = Math.max(0, speedMag - deadzone);
+    const accel = 1.0 + Math.min(2.1, normSpeed / 58.0);
+    const baseGain = 34.0 * state.sensitivity * accel;
+
+    state.pendingDx += (state.invertX ? 1 : -1) * yawRate * dt * baseGain;
+    state.pendingDy += (state.invertY ? 1 : -1) * pitchRate * dt * baseGain;
+    if (sendBinaryMove(state.pendingDx, state.pendingDy)) {
+      state.pendingDx = 0;
+      state.pendingDy = 0;
+    }
+  }
+
+  function onDeviceOrientation(e) {
+    if (!state.gyroActive || !state.connected || state.receivedRotationRate) return;
+    if (e.alpha === null || e.beta === null) return;
+    if (state.lastOrientAlpha === null) { state.lastOrientAlpha = e.alpha; state.lastOrientBeta = e.beta; return; }
+    let dAlpha = e.alpha - state.lastOrientAlpha;
+    if (dAlpha > 180) dAlpha -= 360;
+    if (dAlpha < -180) dAlpha += 360;
+    const dBeta = e.beta - state.lastOrientBeta;
+    state.lastOrientAlpha = e.alpha;
+    state.lastOrientBeta = e.beta;
+    if (Math.hypot(dAlpha, dBeta) < 0.08) return;
+    const gain = 24 * state.sensitivity;
+    state.pendingDx += (state.invertX ? 1 : -1) * dAlpha * gain;
+    state.pendingDy += (state.invertY ? 1 : -1) * dBeta * gain;
+  }
+
+  // ---------- ULTRA-FAST DIRECT 1:1 HAND-TRACKING WHITEBOARD PAD ----------
+  let triggerPointerId = null;
+  let padLastX = 0, padLastY = 0;
+  let arenaCenterX = 0, arenaCenterY = 0, arenaHalfW = 100, arenaHalfH = 55;
+
+  function setKnobOffset(px, py, spring) {
+    el.joyKnob.classList.toggle("spring-back", !!spring);
+    el.joyKnob.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+  }
+
+  function beginPenPress() {
+    if (state.triggerPressed) return;
+    state.triggerPressed = true;
+    haptic(12);
+    sendJson({ type: "air_stroke_start", tool: currentDrawTool(), color: state.penColor, width: state.penWidth });
+    updateToolUI();
+  }
+
+  function endPenPress() {
+    if (!state.triggerPressed) return;
+    state.triggerPressed = false;
+    sendJson({ type: "air_stroke_end" });
+    updateToolUI();
+  }
+
+  el.joyModePill.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    haptic(12);
+    state.joyDrawOnPress = !state.joyDrawOnPress;
+    if (!state.joyDrawOnPress && state.triggerPressed) endPenPress();
+    updateToolUI();
+    showToast(state.joyDrawOnPress ? "DRAW PAD: PRESS & MOVE DRAWS" : "MOVE PAD: FAST CURSOR ONLY");
+  });
+
+  el.btnDrawTrigger.addEventListener("pointerdown", (e) => {
+    if (state.editMode) return;
+    if (e.target.closest("#joyModePill")) return;
+    e.preventDefault();
+    if (triggerPointerId !== null) return;
+    triggerPointerId = e.pointerId;
+    try { el.btnDrawTrigger.setPointerCapture(e.pointerId); } catch (_) {}
+
+    if (state.kbdOpen && el.kbdInput.value.length > 0) {
+      sendJson({ type: "text_commit" });
+      el.kbdInput.value = "";
+      state.kbdDirty = false;
+    }
+
+    const arenaRect = el.joyArena.getBoundingClientRect();
+    const knobRect = el.joyKnob.getBoundingClientRect();
+    arenaCenterX = arenaRect.left + arenaRect.width * 0.5;
+    arenaCenterY = arenaRect.top + arenaRect.height * 0.5;
+    arenaHalfW = Math.max(30, (arenaRect.width - knobRect.width) * 0.5);
+    arenaHalfH = Math.max(22, (arenaRect.height - knobRect.height) * 0.5);
+
+    padLastX = e.clientX;
+    padLastY = e.clientY;
+    state.joyActive = true;
+
+    const visX = Math.max(-arenaHalfW, Math.min(arenaHalfW, e.clientX - arenaCenterX));
+    const visY = Math.max(-arenaHalfH, Math.min(arenaHalfH, e.clientY - arenaCenterY));
+    state.joyNx = visX / arenaHalfW;
+    state.joyNy = visY / arenaHalfH;
+    setKnobOffset(visX, visY, false);
+
+    if (state.joyDrawOnPress) beginPenPress();
+    else { haptic(10); updateToolUI(); }
+  });
+
+  el.btnDrawTrigger.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== triggerPointerId || !state.joyActive) return;
+    e.preventDefault();
+
+    // Process all high-frequency touch samples directly (instant 1:1 fast whiteboard motion!)
+    const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [e];
+    let totalDx = 0;
+    let totalDy = 0;
+    let lastClientX = padLastX;
+    let lastClientY = padLastY;
+
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      const rx = ev.clientX - padLastX;
+      const ry = ev.clientY - padLastY;
+      padLastX = ev.clientX;
+      padLastY = ev.clientY;
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+
+      const stepDist = Math.hypot(rx, ry);
+      if (stepDist < 0.2) continue;
+      // Fast responsive curve: crisp 3.8x for fine strokes, boosts up to 7.0x on quick hand swipes!
+      const boost = 1.0 + Math.min(0.85, stepDist / 16.0);
+      const gain = 3.8 * state.sensitivity * boost;
+      totalDx += rx * gain;
+      totalDy += ry * gain;
+    }
+
+    const visX = Math.max(-arenaHalfW, Math.min(arenaHalfW, lastClientX - arenaCenterX));
+    const visY = Math.max(-arenaHalfH, Math.min(arenaHalfH, lastClientY - arenaCenterY));
+    state.joyNx = visX / arenaHalfW;
+    state.joyNy = visY / arenaHalfH;
+    setKnobOffset(visX, visY, false);
+
+    if (Math.abs(totalDx) >= 0.1 || Math.abs(totalDy) >= 0.1) {
+      state.pendingDx += totalDx;
+      state.pendingDy += totalDy;
+      if (sendBinaryMove(state.pendingDx, state.pendingDy)) {
+        state.pendingDx = 0;
+        state.pendingDy = 0;
+      }
+    }
+  });
+
+  const releaseTrigger = (e) => {
+    if (e.pointerId !== triggerPointerId) return;
+    triggerPointerId = null;
+    state.joyActive = false;
+    state.joyNx = 0;
+    state.joyNy = 0;
+    setKnobOffset(0, 0, true);
+    if (state.triggerPressed) endPenPress();
+    else updateToolUI();
+
+    // If keyboard panel is open, automatically re-anchor blinking caret where joystick left the cursor!
+    if (state.kbdOpen) {
+      state.cursorMovedSinceTextAnchor = false;
+      sendJson({ type: "text_begin", color: state.penColor, fontSize: state.kbdFontSize });
+    }
+  };
+  el.btnDrawTrigger.addEventListener("pointerup", releaseTrigger);
+  el.btnDrawTrigger.addEventListener("pointercancel", releaseTrigger);
+
+  // ---------- Unified Tap & Long-Press Helper ----------
+  function bindTapHold(element, { holdMs = 420, ignoreSelector, onTap, onDoubleTap, onHold, onUp }) {
+    let timer = null, held = false, activePointer = null, lastTapTime = 0;
+
+    element.addEventListener("pointerdown", (e) => {
+      if (state.editMode) return;
+      if (ignoreSelector && e.target.closest(ignoreSelector)) return;
+      e.preventDefault();
+      activePointer = e.pointerId;
+      try { element.setPointerCapture(e.pointerId); } catch (_) {}
+      held = false;
+      element.classList.add("pressed");
+      clearTimeout(timer);
+      timer = setTimeout(() => { held = true; haptic(22); if (onHold) onHold(e); }, holdMs);
+    });
+
+    const finish = (e, cancelled) => {
+      if (activePointer !== e.pointerId) return;
+      activePointer = null;
+      clearTimeout(timer);
+      element.classList.remove("pressed");
+      if (onUp) onUp(e, held, cancelled);
+      if (!cancelled && !held) {
+        const now = performance.now();
+        if (onDoubleTap && now - lastTapTime < 280) {
+          lastTapTime = 0;
+          haptic([12, 28, 12]);
+          onDoubleTap(e);
+        } else {
+          lastTapTime = now;
+          haptic(10);
+          if (onTap) onTap(e);
+        }
+      }
+    };
+    element.addEventListener("pointerup", (e) => finish(e, false));
+    element.addEventListener("pointercancel", (e) => finish(e, true));
+  }
+
+  // ---------- BUTTONS 01-04 & EXTRAS ----------
+  bindTapHold(el.btnPen, {
+    holdMs: 360,
+    onTap: () => {
+      if (state.spotEraserActive) {
+        state.spotEraserActive = false;
+        updateToolUI();
+        showToast(`${state.penTool.toUpperCase()} ACTIVE`);
+        return;
+      }
+      openPenSheet();
+    },
+    onHold: () => openPenSheet(),
+  });
+
+  bindTapHold(el.btnErase, {
+    holdMs: 420,
+    onTap: () => {
+      if (state.spotEraserActive) {
+        state.spotEraserActive = false;
+        updateToolUI();
+        showToast("SPOT ERASER OFF");
+        return;
+      }
+      if (state.kbdOpen) el.kbdInput.value = "";
+      sendJson({ type: "clear" });
+      showToast("ERASED ALL");
+    },
+    onHold: () => {
+      state.spotEraserActive = !state.spotEraserActive;
+      updateToolUI();
+      showToast(state.spotEraserActive ? "SPOT ERASER ON" : "SPOT ERASER OFF");
+    },
+  });
+
+  el.redoTrigger.addEventListener("pointerdown", (e) => {
+    if (state.editMode) return;
+    e.stopPropagation();
+    e.preventDefault();
+    haptic(10);
+    sendJson({ type: "redo" });
+    showToast("REDO");
+  });
+
+  bindTapHold(el.btnUndo, {
+    holdMs: 440,
+    ignoreSelector: "#redoTrigger",
+    onTap: () => {
+      if (state.kbdOpen && el.kbdInput.value.length > 0) {
+        el.kbdInput.value = "";
+      }
+      sendJson({ type: "undo" });
+      showToast("UNDO");
+    },
+    onHold: () => {
+      if (state.kbdOpen) el.kbdInput.value = "";
+      sendJson({ type: "clear" });
+      showToast("UNDO ALL · CLEARED");
+    },
+  });
+
+  bindTapHold(el.btnClick, {
+    holdMs: 420,
+    onTap: () => {
+      if (!state.allowClicking) { showToast("WHITEBOARD ONLY · TAP CLICK OFF TO ENABLE"); return; }
+      sendJson({ type: "click", button: "left" });
+    },
+    onDoubleTap: () => {
+      if (!state.allowClicking) { showToast("WHITEBOARD ONLY · TAP CLICK OFF TO ENABLE"); return; }
+      sendJson({ type: "click", button: "double" });
+      showToast("DOUBLE CLICK");
+    },
+    onHold: () => {
+      if (!state.allowClicking) { showToast("WHITEBOARD ONLY · TAP CLICK OFF TO ENABLE"); return; }
+      sendJson({ type: "click", button: "right" });
+      showToast("RIGHT CLICK");
+    },
+  });
+
+  bindTapHold(el.btnExtra1, {
+    holdMs: 260,
+    onTap: () => {
+      sendJson({ type: "recenter" });
+      state.lastOrientAlpha = null;
+      state.lastOrientBeta = null;
+      showToast("CURSOR RECENTERED");
+    },
+    onHold: () => {
+      state.scrollHolding = true;
+      state.scrollAccum = 0;
+      el.btnExtra1.classList.add("active");
+      showToast("TILT PHONE TO SCROLL");
+    },
+    onUp: () => { state.scrollHolding = false; el.btnExtra1.classList.remove("active"); },
+  });
+
+  bindTapHold(el.btnExtra2, {
+    holdMs: 420,
+    onTap: () => { sendJson({ type: "slide", dir: "next" }); showToast("NEXT SLIDE ▶"); },
+    onHold: () => { sendJson({ type: "slide", dir: "prev" }); showToast("◀ PREV SLIDE"); },
+  });
+
+  // ---------- Multi-Pen Sheet ----------
+  function openPenSheet() { el.penSheetBackdrop.classList.add("open"); }
+  function closePenSheet() { el.penSheetBackdrop.classList.remove("open"); }
+  el.closePenSheet.addEventListener("click", closePenSheet);
+  el.penSheetBackdrop.addEventListener("click", (e) => { if (e.target === el.penSheetBackdrop) closePenSheet(); });
+
+  el.toolGrid.querySelectorAll(".tool-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      haptic(12);
+      state.penTool = chip.dataset.tool;
+      state.spotEraserActive = false;
+      updateToolUI();
+      scheduleSaveProfileToServer();
+      showToast(`${state.penTool.toUpperCase()} SELECTED`);
+    });
+  });
+
+  el.colorRow.querySelectorAll(".swatch").forEach((sw) => {
+    sw.addEventListener("click", () => {
+      haptic(10);
+      state.penColor = sw.dataset.color;
+      updateToolUI();
+      scheduleSaveProfileToServer();
+      if (state.kbdOpen) {
+        sendJson({ type: "text_update", text: el.kbdInput.value, color: state.penColor, fontSize: state.kbdFontSize });
+      }
+    });
+  });
+
+  el.widthSlider.addEventListener("input", () => {
+    state.penWidth = parseInt(el.widthSlider.value, 10);
+    updateToolUI();
+    scheduleSaveProfileToServer();
+  });
+
+  // ---------- Settings Sheet ----------
+  function syncSettingsUI() {
+    el.sensSlider.value = String(state.sensitivity);
+    el.sensVal.textContent = `${state.sensitivity.toFixed(1)}x`;
+    el.invertXBtn.textContent = `INV X: ${state.invertX ? "ON" : "OFF"}`;
+    el.invertXBtn.classList.toggle("active", state.invertX);
+    el.invertYBtn.textContent = `INV Y: ${state.invertY ? "ON" : "OFF"}`;
+    el.invertYBtn.classList.toggle("active", state.invertY);
+    el.swapXYBtn.textContent = `SWAP: ${state.swapXY ? "ON" : "OFF"}`;
+    el.swapXYBtn.classList.toggle("active", state.swapXY);
+    el.phoneNameInput.value = state.deviceName;
+    updateAllowClickingUI();
+    syncBackdropButtons();
+  }
+
+  function syncBackdropButtons() {
+    document.querySelectorAll("[data-backdrop]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.backdrop === state.backdrop);
+    });
+  }
+
+  el.settingsBtn.addEventListener("click", () => { haptic(10); el.settingsBackdrop.classList.add("open"); });
+  el.closeSettingsSheet.addEventListener("click", () => el.settingsBackdrop.classList.remove("open"));
+  el.settingsBackdrop.addEventListener("click", (e) => { if (e.target === el.settingsBackdrop) el.settingsBackdrop.classList.remove("open"); });
+
+  el.sensSlider.addEventListener("input", () => {
+    state.sensitivity = parseFloat(el.sensSlider.value);
+    el.sensVal.textContent = `${state.sensitivity.toFixed(1)}x`;
+    scheduleSaveProfileToServer();
+  });
+
+  el.invertXBtn.addEventListener("click", () => {
+    haptic(10); state.invertX = !state.invertX;
+    syncSettingsUI();
+    scheduleSaveProfileToServer();
+  });
+  el.invertYBtn.addEventListener("click", () => {
+    haptic(10); state.invertY = !state.invertY;
+    syncSettingsUI();
+    scheduleSaveProfileToServer();
+  });
+  el.swapXYBtn.addEventListener("click", () => {
+    haptic(10); state.swapXY = !state.swapXY;
+    syncSettingsUI();
+    scheduleSaveProfileToServer();
+  });
+
+  document.querySelectorAll("[data-backdrop]").forEach((b) => {
+    b.addEventListener("click", () => {
+      haptic(10);
+      state.backdrop = b.dataset.backdrop;
+      syncBackdropButtons();
+      sendJson({ type: "backdrop", mode: state.backdrop });
+      showToast(`BACKDROP: ${b.textContent}`);
+    });
+  });
+
+  let quitConfirmArmed = false, quitConfirmTimer = null;
+  el.quitServerBtn.addEventListener("click", () => {
+    haptic(20);
+    if (!quitConfirmArmed) {
+      quitConfirmArmed = true;
+      el.quitServerBtn.textContent = "TAP AGAIN TO STOP PC SERVER";
+      clearTimeout(quitConfirmTimer);
+      quitConfirmTimer = setTimeout(() => {
+        quitConfirmArmed = false;
+        el.quitServerBtn.textContent = "⏻ QUIT & STOP PC SERVER";
+      }, 3000);
+      return;
+    }
+    quitConfirmArmed = false;
+    state.serverStopped = true;
+    sendJson({ type: "quit_server" });
+    el.settingsBackdrop.classList.remove("open");
+    showToast("STOPPING PC SERVER...");
+  });
+
+  // ---------- Init ----------
+  applyLayoutFromState();
+  applyTheme(state.theme);
+  updateToolUI();
+  syncSettingsUI();
+  updateFullscreenUI();
+  applyOneHandMode(state.oneHand, false);
+  connectWS();
+})();

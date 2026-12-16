@@ -1,0 +1,19 @@
+# Local Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Private local TLS keys, certs & per-phone profiles (NEVER commit!)
+certs/
+profiles.json
+*.crt
+*.key
+*.pem
+*.tmp
+*.log
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
